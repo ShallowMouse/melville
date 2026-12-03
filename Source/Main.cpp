@@ -2038,6 +2038,14 @@ public:
                                                                                             : o2->getSettings().devices[0].host);
                 });
             });
+        // (MELVILLE_SHOW=<part id> opens that part's window at the start: for timing its drawing)
+        if (const auto show = juce::SystemStats::getEnvironmentVariable ("MELVILLE_SHOW", {}); show.isNotEmpty())
+            for (size_t i = 0; i < windows.size(); ++i)
+                if (parts[i]->id == show)
+                {
+                    windows[i]->show();
+                    std::printf ("MELVILLE: showing %s (%s)\n", show.toRawUTF8(), windows[i]->isShowing() ? "on screen" : "not on screen");
+                }
         const auto quitAfter = juce::SystemStats::getEnvironmentVariable ("MELVILLE_QUIT_AFTER_MS", {}).getIntValue();
         if (quitAfter > 0)
             juce::Timer::callAfterDelay (quitAfter, [this]
