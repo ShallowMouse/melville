@@ -123,6 +123,8 @@ namespace names
         s.addArray ({ "Overheads L", "Overheads R", "Room L", "Room R" });
         return s;
     }
+    /** FULLER's inputs: the audio triggers (recorded drums in -> its drums). */
+    inline juce::StringArray thoreauIns() { juce::StringArray s; for (int i = 1; i <= 8; ++i) s.add ("Trigger " + juce::String (i)); return s; }
     /** ALCOTT's outputs, in its device-channel order: each slot's L / R, then the mix L / R. */
     inline juce::StringArray alcottOuts()
     {

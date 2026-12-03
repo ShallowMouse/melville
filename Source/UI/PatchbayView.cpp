@@ -291,15 +291,22 @@ void PatchCanvas::rebuild()
     }
 
     {   auto& p = panel ("thoreau", "FULLER");
-        column (p, { "MIX OUT", "thoreau", "FULLER's stereo mix: the whole kit after its mixer.", { "Mix L", "Mix R" }, lr }, none);
-        juce::StringArray kit, kitShort;
-        const auto all = names::thoreauOuts();
-        for (int i = 2; i < all.size(); ++i) kit.add (all[i]);
-        for (int i = 1; i <= 12; ++i) kitShort.add (juce::String (i));
-        kitShort.addArray ({ "OVL", "OVR", "RML", "RMR" });
-        column (p, { "KIT OUTS", "thoreau", "FULLER's pads 1-12 each on their own, in the order of its pattern rows (pad 1 is the kick), after "
-                                            "their levels: cable them to tape tracks or desk channels to record or mix the kit in parts. Then the overheads and room.",
-                     kit, kitShort }, none);
+        column (p, { "MIX OUT", "thoreau", "FULLER's stereo mix: every drum panned, with an acoustic kit's overheads and room at the kit's balance.", { "Mix L", "Mix R" }, lr }, none);
+        juce::StringArray kit, kitShort, trig, trigShort;
+        for (int i = 1; i <= 12; ++i) { kit.add ("Pad " + juce::String (i)); kitShort.add (juce::String (i)); }
+        for (int i = 1; i <= 8; ++i) { trig.add ("Trigger " + juce::String (i)); trigShort.add (juce::String (i)); }
+        fullerMics = melville::drumMics();
+        column (p, { fullerMics ? "CLOSE MICS" : "VOICE OUTS", "thoreau",
+                     fullerMics ? "Each drum's close mic, in the order of FULLER's pattern rows (pad 1 is the kick), after its level: cable them to tape tracks or desk channels, as you would a real kit."
+                                : "Each voice's own output, as on the drum machine's back panel, in the order of FULLER's pattern rows (pad 1 is the kick), after its level.",
+                     kit, kitShort },
+                   { "TRIGGER IN", "thoreau", "FULLER's audio triggers: cable a recorded drum (a tape track) here and FULLER plays a drum on every hit, as hard as it was hit. "
+                                              "Set each one up on FULLER's TRIGGERS page.", trig, trigShort });
+        if (fullerMics)     // (a drum machine has no mics)
+        {
+            column (p, { "OVERHEADS", "thoreau", "The overhead pair: the whole kit from above, cymbals especially.", { "Overheads L", "Overheads R" }, lr }, none);
+            column (p, { "ROOM", "thoreau", "The room mics (and the kit's echo, if it has one).", { "Room L", "Room R" }, lr }, none);
+        }
         column (p, { "MIDI OUT", "midi", "FULLER's steps as MIDI, as it plays them: pad 1 on channel 1, pad 2 on channel 2 ..., each with its pad's MIDI note. "
                                         "Cable them to ALCOTT's slots, or a MIDI OUT for a drum module.",
                      { "FULLER steps" }, { "STEPS" } }, none); }
@@ -433,7 +440,8 @@ void PatchCanvas::timerCallback()
         ins = juce::jlimit (2, 64, dev->getActiveInputChannels().countNumberOfSetBits());
         outs = juce::jlimit (2, 64, dev->getActiveOutputChannels().countNumberOfSetBits());
     }
-    if (hub.getVisibleTracks() != lastTracks || ins != lastIns || outs != lastOuts || networkKey() != lastNetwork)
+    if (hub.getVisibleTracks() != lastTracks || ins != lastIns || outs != lastOuts || networkKey() != lastNetwork
+        || melville::drumMics() != fullerMics)
         rebuild();
 }
 

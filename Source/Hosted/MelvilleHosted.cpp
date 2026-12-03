@@ -160,6 +160,10 @@ Transport& transport() noexcept
     return t;
 }
 
+static std::atomic<bool> fullerMics { true };
+void setDrumMics (bool on) noexcept { fullerMics = on; }
+bool drumMics() noexcept            { return fullerMics.load(); }
+
 void postNote (int channel, int note, float velocity, int offset) noexcept
 {
     if (auto* h = Hub::getIfExists())

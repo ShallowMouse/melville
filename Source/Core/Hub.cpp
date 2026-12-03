@@ -42,7 +42,7 @@ Hub::Hub()
     addNode (std::make_unique<PartNode> ("hawthorne", "HAWTHORNE", hawthorneIns, juce::StringArray ("Click")));
     addNode (std::make_unique<PartNode> ("emerson", "EMERSON", names::routeFromHawthorne(), names::routeToHawthorne()));
     addNode (std::make_unique<PartNode> ("whitman", "WHITMAN", names::whitmanIns(), names::whitmanOuts()));
-    addNode (std::make_unique<PartNode> ("thoreau", "FULLER", juce::StringArray(), names::thoreauOuts()));
+    addNode (std::make_unique<PartNode> ("thoreau", "FULLER", names::thoreauIns(), names::thoreauOuts()));
     addNode (std::make_unique<PartNode> ("alcott", "ALCOTT", juce::StringArray(), names::alcottOuts()));
     addNode (std::make_unique<PartNode> ("poe", "POE", juce::StringArray(), names::poeOuts()));
     // IRVING (PEQUOD Host): up to four at once, "pequod", "pequod2" ... (each its own patch panel)

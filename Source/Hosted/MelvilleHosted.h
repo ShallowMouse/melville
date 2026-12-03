@@ -203,6 +203,9 @@ namespace melville
         FULLER STEPS jack: pad k on channel k, with the pad's MIDI note, `offset` samples into its
         block (audio thread; the patch bay lets the note go a step later). */
     void postNote (int channel, int note, float velocity, int offset) noexcept;
+    /** FULLER: its kit has overhead and room mics (an acoustic kit) or not (a drum machine): the patchbay shows those jacks or not. */
+    void setDrumMics (bool) noexcept;
+    bool drumMics() noexcept;
     /** POE's turn (audio thread): a message from sequencer `which` (0-3) into its jack (POE 1 - 4), `offset` samples into its block. */
     void postPoe (int which, const juce::MidiMessage&, int offset) noexcept;
     /** A MIDI input jack on the patch bay by name ("ALCOTT slot 3"); -1 if there's none. Message thread. */

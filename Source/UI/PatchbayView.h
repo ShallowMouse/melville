@@ -101,6 +101,7 @@ private:
     int contentHeight = 600;
     int lastTracks = -1, lastIns = -1, lastOuts = -1, tracksRev = -1;
     juce::String lastNetwork;
+    bool fullerMics = true;          // (FULLER's kit has mics: its OVERHEADS and ROOM jacks are shown)
     juce::String networkKey() const;
 
     // dragging a cable
