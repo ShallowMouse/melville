@@ -162,6 +162,11 @@ Transport& transport() noexcept
 
 static std::atomic<bool> fullerMics { true };
 void setDrumMics (bool on) noexcept { fullerMics = on; }
+int inputLateness (const char* partId, int deviceChannel)
+{
+    auto* hub = Hub::getIfExists();
+    return hub != nullptr ? hub->inputLateness (partId, deviceChannel) : 0;
+}
 bool drumMics() noexcept            { return fullerMics.load(); }
 
 void postNote (int channel, int note, float velocity, int offset) noexcept

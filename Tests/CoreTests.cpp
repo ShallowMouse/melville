@@ -224,6 +224,24 @@ int main()
         pb.clearNormals();
         pb.onNormalsChanged = keepSaving;
     }
+    // --- FULLER triggered from the tape: it (and ALCOTT) run after the tape; what it sends back
+    //     into Hawthorne arrives a block late, and Hawthorne is told so (it records it that much earlier)
+    {
+        const int tape1 = pb.findSource ("route", "Hawthorne track 1"), trig = pb.findDest ("thoreau", "Trigger 1");
+        const int fullerMix = pb.findSource ("thoreau", "Mix L"), track2 = pb.findDest ("hawthorne", "Track 2");
+        CHECK (tape1 >= 0 && trig >= 0 && fullerMix >= 0 && track2 >= 0);
+        pb.connect (fullerMix, track2);
+        hub.updateFullerOrder();
+        CHECK (! hub.isFullerLate() && hub.inputLateness ("hawthorne", 1) == 0);
+        pb.connect (tape1, trig);
+        hub.updateFullerOrder();
+        CHECK (hub.isFullerLate() && hub.inputLateness ("hawthorne", 1) == n);
+        hub.processBlockForTest (in.getArrayOfReadPointers(), 2, out.getArrayOfWritePointers(), 2, n);   // (runs in the other order)
+        pb.disconnect (tape1, trig);
+        pb.disconnect (fullerMix, track2);
+        hub.updateFullerOrder();
+        CHECK (! hub.isFullerLate());
+    }
     // --- audio and MIDI apart: PULL ALL, saving and opening work on one side
     {
         const int kb = pb.findSource ("midi", pb.findPort ("midi")->sources[0]);

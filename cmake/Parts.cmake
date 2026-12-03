@@ -172,7 +172,7 @@ melville_part(NAME "THOREAU" DIR "${THOREAU_DIR}" MAKER MakeThoreau.cpp
         Source/DrumEngine.cpp Source/Project.cpp Source/TapeChase.cpp
         Source/HawthorneLink/NetSender.cpp
         Source/MainComponent.cpp Source/StepGrid.cpp Source/VoicePanel.cpp Source/SongPanel.cpp
-        Source/KitPanel.cpp Source/KitView.cpp Source/PadPanel.cpp Source/SettingsPanel.cpp Source/Updater.cpp
+        Source/KitPanel.cpp Source/KitView.cpp Source/PadPanel.cpp Source/MixPanel.cpp Source/SettingsPanel.cpp Source/Updater.cpp
     DEFS "${_thoreau_renames};hawthorne=thoreau_hawthorne")
 
 # IRVING (PEQUOD Host): the guitar rig, and the PEQUOD engine's C++ side EMERSON uses too

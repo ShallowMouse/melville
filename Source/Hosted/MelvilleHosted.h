@@ -205,6 +205,9 @@ namespace melville
     void postNote (int channel, int note, float velocity, int offset) noexcept;
     /** FULLER: its kit has overhead and room mics (an acoustic kit) or not (a drum machine): the patchbay shows those jacks or not. */
     void setDrumMics (bool) noexcept;
+    /** How late (samples) this part's input channel hears what's cabled into it (a block, when that
+        runs after the part). Hawthorne records such an input that much earlier. Message thread. */
+    int inputLateness (const char* partId, int deviceChannel);
     bool drumMics() noexcept;
     /** POE's turn (audio thread): a message from sequencer `which` (0-3) into its jack (POE 1 - 4), `offset` samples into its block. */
     void postPoe (int which, const juce::MidiMessage&, int offset) noexcept;

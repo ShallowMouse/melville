@@ -16,6 +16,11 @@
 // A destination fed by a part that runs LATER in the block hears that part's previous
 // block (a one-block delay). Patched the default way, that only happens on the way back
 // into Hawthorne, which Hawthorne Route already allows for.
+//
+// FULLER triggered from the tape (a Hawthorne track cabled into its TRIGGER IN): FULLER and
+// ALCOTT then run after Hawthorne's tracks come out, so the drums land on the hits in the same
+// block. What they send back into Hawthorne is then a block late; Hawthorne records it a block
+// earlier (inputLateness), so a printed drum still lines up.
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "ClockNode.h"
@@ -76,6 +81,12 @@ public:
     bool isRunning() const noexcept       { return running.load(); }
     /** The reel's track count (what EMERSON and WHITMAN show). */
     int getVisibleTracks() const noexcept { return visibleTracks; }
+    /** How late (samples) a part's input channel hears what's cabled into it: a block, if it comes
+        from something that runs after the part (in the order running now), else 0. Message thread. */
+    int inputLateness (const juce::String& partId, int deviceChannel) const;
+    /** FULLER is triggered from something that plays after it: it (and ALCOTT) run after the tape. */
+    bool isFullerLate() const noexcept { return fullerLate.load(); }
+
     /** Has this part's app opened its device (is it running in the hub)? */
     bool isPartConnected (const juce::String& id) const;
 
@@ -162,7 +173,15 @@ private:
 
     Patchbay patchbay;
     std::vector<std::unique_ptr<Node>> nodes;
-    std::vector<Step> steps;
+    std::vector<Step> steps, stepsLate;            // (stepsLate: FULLER and ALCOTT after the tape)
+    std::atomic<bool> fullerLate { false };
+    /** Where in an order each port's outputs are made, and its inputs used (step index). */
+    static int madeAt (const std::vector<Step>&, const juce::String& portId);
+    static int usedAt (const std::vector<Step>&, const juce::String& portId);
+public:
+    /** Message thread (the hub's timer; tests): which order to run in, from what's cabled into FULLER. */
+    void updateFullerOrder();
+private:
     Node* interfaceNode = nullptr;
     NetworkNode* network = nullptr;
     AsioNode* asioBridge = nullptr;      // MELVILLE ASIO

@@ -114,6 +114,18 @@ Hub::Hub()
         { Step::push,    node ("midi") },       // the MIDI outs (everything patched to them this block)
     };
 
+    // the same, with FULLER and ALCOTT after Hawthorne's tracks come out (FULLER triggered from tape)
+    {
+        stepsLate.clear();
+        std::vector<Step> players;
+        for (auto& s : steps)
+            if (s.node != nullptr && (s.node->port.id == "thoreau" || s.node->port.id == "alcott")) players.push_back (s);
+            else stepsLate.push_back (s);
+        auto at = std::find_if (stepsLate.begin(), stepsLate.end(), [] (const Step& s) { return s.kind == Step::pull && s.node != nullptr && s.node->port.id == "route"; });
+        if (at != stepsLate.end()) stepsLate.insert (at + 1, players.begin(), players.end());
+        else stepsLate = steps;
+    }
+
     findPart ("emerson")->deviceName = "Hawthorne Route (MELVILLE)";
     findPart ("whitman")->deviceName = "Hawthorne Route via EMERSON (MELVILLE)";
 
@@ -370,7 +382,7 @@ void Hub::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, f
     iface->in = in;   iface->numIn = numIn;
     iface->out = out; iface->numOut = numOut;
 
-    for (auto& s : steps)
+    for (auto& s : (fullerLate.load (std::memory_order_relaxed) ? stepsLate : steps))
     {
         auto& p = s.node->port;
         const auto& pp = patchbay.getPorts()[(size_t) s.node->portIndex];
@@ -499,9 +511,59 @@ void Hub::reopenPart (PartNode& p)
     mgr->setAudioDeviceSetup (setup, true);
 }
 
+int Hub::madeAt (const std::vector<Step>& order, const juce::String& portId)
+{
+    for (int i = 0; i < (int) order.size(); ++i)
+        if (order[(size_t) i].node != nullptr && order[(size_t) i].node->port.id == portId && order[(size_t) i].kind != Step::push)
+            return i;
+    return -1;
+}
+
+int Hub::usedAt (const std::vector<Step>& order, const juce::String& portId)
+{
+    for (int i = 0; i < (int) order.size(); ++i)
+        if (order[(size_t) i].node != nullptr && order[(size_t) i].node->port.id == portId && order[(size_t) i].kind != Step::pull)
+            return i;
+    return -1;
+}
+
+void Hub::updateFullerOrder()
+{
+    // anything cabled into FULLER's inputs that's made after FULLER (in the usual order)?
+    const auto* m = patchbay.getMatrix();
+    const auto* fuller = patchbay.findPort ("thoreau");
+    if (m == nullptr || fuller == nullptr) return;
+    const int used = usedAt (steps, "thoreau");
+    bool late = false;
+    for (int d = 0; d < fuller->dests.size() && ! late; ++d)
+        for (auto& c : m->into[(size_t) (fuller->firstDest + d)])
+            for (auto& p : patchbay.getPorts())
+                if (c.source >= p.firstSource && c.source < p.firstSource + p.sources.size() && madeAt (steps, p.id) > used)
+                    late = true;
+    fullerLate = late;
+}
+
+int Hub::inputLateness (const juce::String& partId, int deviceChannel) const
+{
+    const auto* part = findPart (partId);
+    const auto* port = patchbay.findPort (partId);
+    const auto* m = patchbay.getMatrix();
+    if (part == nullptr || port == nullptr || m == nullptr || ! juce::isPositiveAndBelow (deviceChannel, (int) part->visibleIns.size())) return 0;
+    const auto& order = fullerLate.load() ? stepsLate : steps;
+    const int used = usedAt (order, partId);
+    const int dest = port->firstDest + part->visibleIns[(size_t) deviceChannel];
+    if (! juce::isPositiveAndBelow (dest, (int) m->into.size())) return 0;
+    for (auto& c : m->into[(size_t) dest])
+        for (auto& p : patchbay.getPorts())
+            if (c.source >= p.firstSource && c.source < p.firstSource + p.sources.size() && madeAt (order, p.id) > used)
+                return blockSize;
+    return 0;
+}
+
 void Hub::timerCallback()
 {
     patchbay.collectGarbage (running.load());
+    updateFullerOrder();
     if (midi != nullptr) midi->openWhatsCabled();       // (MIDI devices open while something's cabled to them)
 
     // EMERSON and WHITMAN show the reel's tracks, like Hawthorne Route
