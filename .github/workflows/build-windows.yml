@@ -11,6 +11,10 @@ on:
       parts_branch:
         description: "Branch of the app repos to build from"
         default: "melville"
+      mac:
+        description: "Build the Mac version too"
+        type: boolean
+        default: false
 
 jobs:
   # The HAWTHORNE controller's firmware (Hardware/HAWTHORNE), signed so the box takes it, for MELVILLE
@@ -209,8 +213,10 @@ jobs:
           path: dist/
 
   # MELVILLE for the Mac: one app for Apple silicon and Intel, from the same sources
+  # (only when asked for: run the workflow by hand with "Build the Mac version too" ticked)
   mac:
     needs: firmware
+    if: github.event_name == 'workflow_dispatch' && inputs.mac
     runs-on: macos-15
     env:
       MELVILLE_VERSION: 1.0.${{ github.run_number }}
@@ -333,6 +339,6 @@ jobs:
         run: |
           if [ -z "$GH_TOKEN" ]; then echo "::warning title=release::Not published - add the RELEASES_TOKEN secret"; exit 0; fi
           git log -1 --pretty=%s > notes.md
-          [ "$MAC_RESULT" = "success" ] || echo "::warning title=release::The Mac build didn't pass: this release is Windows only"
+          [ "$MAC_RESULT" = "failure" ] && echo "::warning title=release::The Mac build didn't pass: this release is Windows only"
           gh release create "v$MELVILLE_VERSION" --repo ShallowMouse/Melville-Releases \
             --title "MELVILLE $MELVILLE_VERSION" --notes-file notes.md dist/*
