@@ -335,7 +335,7 @@ void Hub::initialiseAudio (const juce::XmlElement* savedState)
     if (profiling && deviceManager.getCurrentAudioDevice() == nullptr)
     {
         const int block = juce::jmax (16, juce::SystemStats::getEnvironmentVariable ("MELVILLE_PROFILE_BLOCK", "128").getIntValue());
-        const int chans = juce::jlimit (2, 64, juce::SystemStats::getEnvironmentVariable ("MELVILLE_PROFILE_INPUTS", "16").getIntValue());
+        const int chans = juce::jlimit (2, 128, juce::SystemStats::getEnvironmentVariable ("MELVILLE_PROFILE_INPUTS", "16").getIntValue());
         fakeDevice = std::make_unique<StandInDevice> (48000.0, block, chans);
         audioDeviceAboutToStart (fakeDevice.get());
         struct Driver : juce::Thread
