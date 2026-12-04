@@ -198,6 +198,13 @@ private:
     int blockSize = 512;
     std::atomic<bool> running { false };
     std::atomic<float> load { 0.0f };
+    // (MELVILLE_PROFILE: each step's time, summed on the audio thread, printed by the timer)
+    std::array<std::atomic<double>, 64> stepSeconds {};
+    std::atomic<juce::int64> profiledBlocks { 0 }, profiledSamples { 0 };
+    bool profiling = juce::SystemStats::getEnvironmentVariable ("MELVILLE_PROFILE", {}).isNotEmpty();
+    std::unique_ptr<juce::Thread> fakeDriver;      // (profiling with no interface: a stand-in one, in real time)
+    std::unique_ptr<juce::AudioIODevice> fakeDevice;
+    double lastProfilePrint = 0.0;
     std::atomic<juce::int64> blockFrame { 0 };
     LatencyTest latencyTest;
     void runLatencyTest (const float* const* in, int numIn, float* const* out, int numOut, int n);

@@ -147,6 +147,7 @@ Hub::Hub()
 Hub::~Hub()
 {
     stopTimer();
+    if (fakeDriver != nullptr) fakeDriver->stopThread (2000);
     deviceManager.removeAudioCallback (this);
     deviceManager.closeAudioDevice();
     for (auto& n : nodes) n->release();
@@ -295,10 +296,74 @@ void Hub::midiDefaults()
 }
 
 //==============================================================================
+namespace
+{
+    /** (Profiling with no interface.) */
+    struct StandInDevice : juce::AudioIODevice
+    {
+        StandInDevice (double r, int b, int ch) : juce::AudioIODevice ("Stand-in", "Profile"), rate (r), block (b), chans (ch) {}
+        juce::StringArray getOutputChannelNames() override { juce::StringArray s; for (int i = 0; i < chans; ++i) s.add (juce::String (i + 1)); return s; }
+        juce::StringArray getInputChannelNames() override  { return getOutputChannelNames(); }
+        juce::Array<double> getAvailableSampleRates() override { return { rate }; }
+        juce::Array<int> getAvailableBufferSizes() override { return { block }; }
+        int getDefaultBufferSize() override { return block; }
+        juce::String open (const juce::BigInteger&, const juce::BigInteger&, double, int) override { return {}; }
+        void close() override {}
+        bool isOpen() override { return true; }
+        void start (juce::AudioIODeviceCallback*) override {}
+        void stop() override {}
+        bool isPlaying() override { return true; }
+        juce::String getLastError() override { return {}; }
+        int getCurrentBufferSizeSamples() override { return block; }
+        double getCurrentSampleRate() override { return rate; }
+        int getCurrentBitDepth() override { return 24; }
+        juce::BigInteger getActiveOutputChannels() const override { juce::BigInteger b; b.setRange (0, chans, true); return b; }
+        juce::BigInteger getActiveInputChannels() const override  { return getActiveOutputChannels(); }
+        int getOutputLatencyInSamples() override { return 0; }
+        int getInputLatencyInSamples() override { return 0; }
+        double rate; int block, chans;
+    };
+}
+
 void Hub::initialiseAudio (const juce::XmlElement* savedState)
 {
     deviceManager.initialise (interfaceChannels, interfaceChannels, savedState, true);
     deviceManager.addAudioCallback (this);
+
+    // (MELVILLE_PROFILE with no interface here: a stand-in one, at MELVILLE_PROFILE_BLOCK samples,
+    //  MELVILLE_PROFILE_INPUTS of them carrying noise, called in real time)
+    if (profiling && deviceManager.getCurrentAudioDevice() == nullptr)
+    {
+        const int block = juce::jmax (16, juce::SystemStats::getEnvironmentVariable ("MELVILLE_PROFILE_BLOCK", "128").getIntValue());
+        const int chans = juce::jlimit (2, 64, juce::SystemStats::getEnvironmentVariable ("MELVILLE_PROFILE_INPUTS", "16").getIntValue());
+        fakeDevice = std::make_unique<StandInDevice> (48000.0, block, chans);
+        audioDeviceAboutToStart (fakeDevice.get());
+        struct Driver : juce::Thread
+        {
+            Driver (Hub& h, int b, int c) : juce::Thread ("MELVILLE stand-in interface"), hub (h), block (b), chans (c) {}
+            void run() override
+            {
+                juce::AudioBuffer<float> in (chans, block), out (chans, block);
+                juce::Random rnd (5);
+                const double period = (double) block / 48000.0;
+                double next = juce::Time::getMillisecondCounterHiRes() * 0.001;
+                while (! threadShouldExit())
+                {
+                    for (int c = 0; c < chans; ++c)
+                        for (int i = 0; i < block; ++i) in.setSample (c, i, 0.1f * (rnd.nextFloat() * 2.0f - 1.0f));
+                    out.clear();
+                    hub.audioDeviceIOCallbackWithContext (in.getArrayOfReadPointers(), chans, out.getArrayOfWritePointers(), chans, block, {});
+                    next += period;
+                    const double wait = next - juce::Time::getMillisecondCounterHiRes() * 0.001;
+                    if (wait > 0.0005) juce::Thread::sleep ((int) (wait * 1000.0));
+                    else if (wait < -0.5) next = juce::Time::getMillisecondCounterHiRes() * 0.001;
+                }
+            }
+            Hub& hub; int block, chans;
+        };
+        fakeDriver = std::make_unique<Driver> (*this, block, chans);
+        fakeDriver->startRealtimeThread (juce::Thread::RealtimeOptions().withPeriodMs ((double) block / 48.0));
+    }
 }
 
 void Hub::prepare (double rate, int block, int numIn, int numOut)
@@ -382,8 +447,11 @@ void Hub::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, f
     iface->in = in;   iface->numIn = numIn;
     iface->out = out; iface->numOut = numOut;
 
-    for (auto& s : (fullerLate.load (std::memory_order_relaxed) ? stepsLate : steps))
+    const auto& order = fullerLate.load (std::memory_order_relaxed) ? stepsLate : steps;
+    for (size_t si = 0; si < order.size(); ++si)
     {
+        const auto& s = order[si];
+        const auto ts = profiling ? juce::Time::getHighResolutionTicks() : 0;
         auto& p = s.node->port;
         const auto& pp = patchbay.getPorts()[(size_t) s.node->portIndex];
         float* const* sources = sourcePtrs.data() + pp.firstSource;
@@ -401,7 +469,11 @@ void Hub::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, f
                 s.node->process (destPtrs.data(), sources, n);
                 break;
         }
+        if (profiling && si < stepSeconds.size())
+            stepSeconds[si].store (stepSeconds[si].load (std::memory_order_relaxed)
+                                   + juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - ts), std::memory_order_relaxed);
     }
+    if (profiling) { profiledBlocks.fetch_add (1); profiledSamples.fetch_add (n); }
 
     if (latencyTest.state.load (std::memory_order_relaxed) == LatencyTest::running)
         runLatencyTest (in, numIn, out, numOut, n);
@@ -564,6 +636,29 @@ void Hub::timerCallback()
 {
     patchbay.collectGarbage (running.load());
     updateFullerOrder();
+    if (profiling && juce::Time::getMillisecondCounterHiRes() - lastProfilePrint > 5000.0)
+    {
+        lastProfilePrint = juce::Time::getMillisecondCounterHiRes();
+        const auto blocks = profiledBlocks.exchange (0);
+        const auto samples = profiledSamples.exchange (0);
+        if (blocks > 0)
+        {
+            const double audioSeconds = (double) samples / juce::jmax (1.0, sampleRate);
+            std::printf ("MELVILLE profile: %lld blocks of %d at %.0f Hz\n", (long long) blocks, blockSize, sampleRate);
+            const auto& order = fullerLate.load() ? stepsLate : steps;
+            double total = 0.0;
+            for (size_t i = 0; i < order.size() && i < stepSeconds.size(); ++i)
+            {
+                const double t = stepSeconds[i].exchange (0.0);
+                total += t;
+                const char* kind = order[i].kind == Step::pull ? "pull" : order[i].kind == Step::push ? "push" : "process";
+                std::printf ("  %-10s %-8s %8.1f us/block  %5.1f %% of real time\n", order[i].node->port.id.toRawUTF8(), kind,
+                             t * 1.0e6 / (double) blocks, 100.0 * t / audioSeconds);
+            }
+            std::printf ("  TOTAL               %8.1f us/block  %5.1f %% of real time\n", total * 1.0e6 / (double) blocks, 100.0 * total / audioSeconds);
+            std::fflush (stdout);
+        }
+    }
     if (midi != nullptr) midi->openWhatsCabled();       // (MIDI devices open while something's cabled to them)
 
     // EMERSON and WHITMAN show the reel's tracks, like Hawthorne Route

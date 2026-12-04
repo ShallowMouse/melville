@@ -23,10 +23,17 @@ namespace melville::gpu
 
     inline std::atomic<bool>& wanted() { static std::atomic<bool> w { true }; return w; }
 
+    struct Attachment;
+    /** Every window's (message thread): to switch them all at once. */
+    inline std::vector<Attachment*>& all() { static std::vector<Attachment*> a; return a; }
+
     /** One window's: attach to its content, detach before the content goes. */
     struct Attachment
     {
-        ~Attachment() { detach(); }
+        Attachment() { all().push_back (this); }
+        ~Attachment() { detach(); all().erase (std::remove (all().begin(), all().end(), this), all().end()); }
+        Attachment (const Attachment&) = delete;
+        Attachment& operator= (const Attachment&) = delete;
 
         void attach (juce::Component& c)
         {
@@ -54,6 +61,7 @@ namespace melville::gpu
 
         /** After the setting changes. */
         void refresh() { if (auto* c = target != nullptr ? target : last) attach (*c); }
+        bool isAttached() const noexcept { return target != nullptr; }
 
         juce::Component* target = nullptr;
         juce::Component* last = nullptr;
@@ -61,4 +69,7 @@ namespace melville::gpu
         std::unique_ptr<juce::OpenGLContext> gl;
        #endif
     };
+
+    /** The setting changed: every window follows. */
+    inline void refreshAll() { for (auto* a : all()) a->refresh(); }
 }

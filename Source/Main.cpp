@@ -145,7 +145,16 @@ class ToolWindow : public juce::DocumentWindow
 {
 public:
     explicit ToolWindow (const juce::String& name) : DocumentWindow (name, Colours::bg, DocumentWindow::allButtons) {}
+    ~ToolWindow() override { gpuDrawing.detach(); }
     void closeButtonPressed() override { setVisible (false); }
+    // (on the graphics card, on a Mac: attached once it has its content and is shown)
+    void visibilityChanged() override
+    {
+        DocumentWindow::visibilityChanged();
+        if (isVisible() && ! gpuDrawing.isAttached())
+            if (auto* c = getContentComponent()) gpuDrawing.attach (*c);
+    }
+    melville::gpu::Attachment gpuDrawing;
 };
 
 class PartWindow : public juce::DocumentWindow
@@ -1808,8 +1817,11 @@ public:
         if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) area = d->userBounds.toNearestInt();
         setTopLeftPosition (area.getCentreX() - getWidth() / 2, area.getY() + 8);
         setVisible (true);
+        if (auto* c = getContentComponent()) gpuDrawing.attach (*c);
     }
+    ~BarWindow() override { gpuDrawing.detach(); }
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+    melville::gpu::Attachment gpuDrawing;
 };
 
 } // namespace melville
@@ -1989,7 +2001,7 @@ public:
             props.getUserSettings()->setValue ("gpuDrawing", on);
             props.getUserSettings()->saveIfNeeded();
             melville::gpu::wanted() = on;
-            for (auto& w : windows) w->gpuDrawing.refresh();
+            melville::gpu::refreshAll();         // (every window: the parts', the bar, the patchbay...)
         };
         barContent->onTheme = [this] (partui::Era e)
         {
