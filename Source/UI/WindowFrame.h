@@ -27,9 +27,11 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds();
-        g.setColour (juce::Colour (0xff111314));
+        // a part's bar takes that part's colour (MELVILLE's own windows keep its plain charcoal)
+        g.setGradientFill (juce::ColourGradient::vertical (barColour().brighter (0.06f), 0.0f,
+                                                           barColour().darker (0.12f), (float) r.getHeight()));
         g.fillRect (r);
-        g.setColour (accent.withAlpha (0.55f));
+        g.setColour (accent.withAlpha (0.75f));
         g.fillRect (r.removeFromBottom (1));
 
         r.removeFromLeft (10);
@@ -39,7 +41,7 @@ public:
             r.removeFromLeft (26);
         }
         g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-        g.setColour (accent);
+        g.setColour (accent.withBrightness (juce::jmax (accent.getBrightness(), 0.88f)));   // (readable on its own colour)
         const int tw = juce::roundToInt (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), title)) + 2;
         g.drawText (title, r.removeFromLeft (tw), juce::Justification::centredLeft, false);
         if (title != "MELVILLE")
@@ -48,6 +50,17 @@ public:
             g.setColour (Colours::textDim);
             g.drawText (juce::String (juce::CharPointer_UTF8 ("   \xc2\xb7   MELVILLE")), r, juce::Justification::centredLeft, true);
         }
+    }
+
+    /** The bar's fill: charcoal, or for a part, charcoal steeped in the part's colour. */
+    juce::Colour barColour() const
+    {
+        const juce::Colour base (0xff111314);
+        if (accent == Colours::accent) return base;
+        // the part's own background where it has one, warmed toward its accent
+        const auto bg = window.getBackgroundColour();
+        const auto from = bg.getPerceivedBrightness() < 0.25f ? bg.interpolatedWith (base, 0.35f) : base;
+        return from.interpolatedWith (accent.withMultipliedSaturation (0.9f).withBrightness (0.42f), 0.38f);
     }
 
     void resized() override
@@ -111,7 +124,7 @@ private:
             if (over || down)
             {
                 g.setColour (kind == close ? Colours::warn.withAlpha (down ? 1.0f : 0.85f)
-                                           : Colours::panelHi.brighter (down ? 0.15f : 0.0f));
+                                           : owner.barColour().brighter (down ? 0.45f : 0.3f));
                 g.fillRect (r);
             }
             g.setColour (kind == close && over ? Colours::text : over ? owner.accent : Colours::textDim);
@@ -129,7 +142,7 @@ private:
                     const juce::Rectangle<float> back (c.x - s + 3.0f, c.y - s, 2 * s - 3.0f, 2 * s - 3.0f),
                                                  front (c.x - s, c.y - s + 3.0f, 2 * s - 3.0f, 2 * s - 3.0f);
                     g.drawRect (back, 1.5f);
-                    g.setColour ((over || down) ? Colours::panelHi.brighter (down ? 0.15f : 0.0f) : juce::Colour (0xff111314));
+                    g.setColour ((over || down) ? owner.barColour().brighter (down ? 0.45f : 0.3f) : owner.barColour());
                     g.fillRect (front);
                     g.setColour (ink);
                     g.drawRect (front, 1.5f);
