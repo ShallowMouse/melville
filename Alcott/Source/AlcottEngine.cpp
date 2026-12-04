@@ -53,7 +53,7 @@ std::vector<const PequodNative::Info*> Engine::instruments()
 std::vector<const PequodNative::Info*> Engine::effects()
 {
     std::vector<const PequodNative::Info*> v;
-    for (auto& i : PequodNative::all()) if (! i.instrument) v.push_back (&i);
+    for (auto& i : PequodNative::all()) if (! i.instrument && ! i.retired) v.push_back (&i);
     std::sort (v.begin(), v.end(), [] (auto* a, auto* b) { return a->name.compareNatural (b->name) < 0; });
     return v;
 }
