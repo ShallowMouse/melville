@@ -5,6 +5,7 @@
 // the MELVILLE bar opens them, the patchbay and the interface settings. Closing a
 // part's window only hides it: the part keeps running. Closing the bar quits.
 
+#include "UI/GpuDrawing.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Core/Hub.h"
@@ -159,13 +160,17 @@ public:
         setResizable (true, false);
         setResizeLimits (part.minWidth, part.minHeight + WindowTitleBar::height, 10000, 10000);
         centreWithSize (juce::jmax (getWidth(), part.minWidth), juce::jmax (getHeight(), part.minHeight));
+        if (auto* c = getContentComponent()) gpuDrawing.attach (*c);
     }
 
     ~PartWindow() override
     {
+        gpuDrawing.detach();
         clearContentComponent();
         setLookAndFeel (nullptr);
     }
+
+    melville::gpu::Attachment gpuDrawing;
 
     void show()
     {
@@ -1712,6 +1717,7 @@ public:
     }
 
     std::function<void()> onAddIrving;
+    std::function<void (bool)> onGpu;
     std::function<bool()> canAddIrving;
     std::function<void (const juce::String&)> onRemoveIrving;
 
@@ -1768,8 +1774,17 @@ public:
         m.addSectionHeader ("Theme");
         for (int i = 0; i < partui::numEras; ++i)
             m.addItem (i + 1, partui::eraName ((partui::Era) i), true, (int) partui::era() == i);
+        if (melville::gpu::available())
+        {
+            m.addSeparator();
+            m.addItem (900, "Draw on the graphics card", true, melville::gpu::wanted().load());
+        }
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea (localAreaToGlobal (wordmarkArea)),
-                         [this] (int r) { if (r > 0 && onTheme) onTheme ((partui::Era) (r - 1)); });
+                         [this] (int r)
+                         {
+                             if (r == 900) { if (onGpu) onGpu (! melville::gpu::wanted().load()); return; }
+                             if (r > 0 && onTheme) onTheme ((partui::Era) (r - 1));
+                         });
     }
     void mouseMove (const juce::MouseEvent& e) override
     {
@@ -1846,6 +1861,7 @@ public:
         o.folderName = "MELVILLE";
         o.osxLibrarySubFolder = "Application Support";
         props.setStorageParameters (o);
+        melville::gpu::wanted() = props.getUserSettings()->getBoolValue ("gpuDrawing", true);
 
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
         // the theme (click MELVILLE's name): the decade the bars are dressed for
@@ -1968,6 +1984,13 @@ public:
         barContent->onShowTwain = [this] { showTwain(); };
         barContent->onSessionMenu = [this] (juce::Component& c) { showLibraryMenu (c); };
         barContent->onShowLibrary = [this] { showLibrary(); };
+        barContent->onGpu = [this] (bool on)
+        {
+            props.getUserSettings()->setValue ("gpuDrawing", on);
+            props.getUserSettings()->saveIfNeeded();
+            melville::gpu::wanted() = on;
+            for (auto& w : windows) w->gpuDrawing.refresh();
+        };
         barContent->onTheme = [this] (partui::Era e)
         {
             partui::setEra (e);

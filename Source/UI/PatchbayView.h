@@ -90,7 +90,14 @@ private:
     void drawNormals (juce::Graphics&) const;
     static void drawWire (juce::Graphics&, juce::Point<float> a, juce::Point<float> b, juce::Colour, float thickness);
     void link (int source, int dest);    // a cable on the front, a normal behind
-    static void drawCable (juce::Graphics&, juce::Point<float> a, juce::Point<float> b, juce::Colour, float thickness);
+    static void drawCable (juce::Graphics&, juce::Point<float> a, juce::Point<float> b, juce::Colour, float thickness, float wobble = 0.0f);
+    /** Engraved into the panel: a light edge under the letters. */
+    static void engrave (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Colour ink, juce::Justification);
+    // a cable just plugged in swings a little (when each was first seen, to the millisecond)
+    mutable std::map<std::pair<int, int>, double> cordBorn;
+    mutable bool cordsSeen = false;
+    mutable double swingingUntil = 0.0;
+    juce::VBlankAttachment swingFrames { this, [this] { if (juce::Time::getMillisecondCounterHiRes() < swingingUntil) repaint(); } };
     void showJackMenu (const Hit&);
     void showMulticoreMenu (int srcPanel, int srcSection, int dstPanel, int dstSection);
     void timerCallback() override;

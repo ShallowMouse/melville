@@ -1,3 +1,4 @@
+#include "Wear.h"
 #include "PatchbayView.h"
 #include "../Core/AsioNode.h"
 #include "MelvilleLookAndFeel.h"
@@ -646,9 +647,10 @@ void PatchCanvas::drawPanel (juce::Graphics& g, const Panel& p) const
     const auto ink = face.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff1d1b18) : juce::Colour (0xfff2ede2);
     const auto inkDim = ink.withAlpha (0.65f);
 
-    // the faceplate, with rack screws
-    g.setColour (face);
+    // the faceplate, with rack screws: lit from above, a few years' use on it
+    g.setGradientFill (juce::ColourGradient (face.brighter (0.06f), p.area.getX(), p.area.getY(), face.darker (0.08f), p.area.getX(), p.area.getBottom(), false));
     g.fillRoundedRectangle (p.area, 4.0f);
+    wear::apply (g, p.area.reduced (2.0f), (float) (p.title.hashCode() & 0xff) / 256.0f, 0.7f);
     g.setColour (face.darker (0.35f));
     g.drawRoundedRectangle (p.area.reduced (0.5f), 4.0f, 1.0f);
     for (auto corner : { p.area.getTopLeft() + juce::Point<float> (9, 9), p.area.getBottomLeft() + juce::Point<float> (9, -9),
@@ -705,9 +707,8 @@ void PatchCanvas::drawPanel (juce::Graphics& g, const Panel& p) const
             const auto area = s.titleArea.translated (0.0f, dy);
             auto title = s.title;
             if (lines > 1) title << "  " << s.jacks[(size_t) first].label << "-" << s.jacks[(size_t) last].label;
-            g.setColour (hoverTitle ? ink : inkDim);
             g.setFont (font (11.0f, true));
-            g.drawText (title, area, juce::Justification::centredLeft);
+            engrave (g, title, area, hoverTitle ? ink : inkDim, juce::Justification::centredLeft);
             g.setColour (ink.withAlpha (0.25f));
             g.drawHorizontalLine ((int) area.getBottom() - 1, area.getX(), area.getX() + (float) (last - first + 1) * jackPitch - 4.0f);
         }
@@ -759,10 +760,9 @@ void PatchCanvas::drawPanel (juce::Graphics& g, const Panel& p) const
                     g.strokePath (arc, juce::PathStrokeType (carrying ? 1.8f : 1.2f));
                 }
 
-            g.setColour (inkDim);
             g.setFont (font (9.5f));
             const auto labelArea = juce::Rectangle<float> (jackPitch + 6.0f, labelH).withCentre ({ j.centre.x, j.centre.y + jackPitch * 0.5f + labelH * 0.5f });
-            g.drawText (j.label, labelArea, juce::Justification::centred, false);
+            engrave (g, j.label, labelArea, inkDim, juce::Justification::centred);
             if (j.track >= 0)
                 if (auto& tc = melville::tracks().colour; tc != nullptr)
                     if (const auto c = tc (j.track); ! c.isTransparent())
@@ -774,26 +774,62 @@ void PatchCanvas::drawPanel (juce::Graphics& g, const Panel& p) const
     }
 }
 
-void PatchCanvas::drawCable (juce::Graphics& g, juce::Point<float> a, juce::Point<float> b, juce::Colour c, float thickness)
+void PatchCanvas::engrave (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r, juce::Colour ink, juce::Justification j)
 {
-    // a cable hangs: the further apart the plugs, the deeper the sag
-    const float sag = 30.0f + 0.22f * a.getDistanceFrom (b);
+    g.setColour (juce::Colours::white.withAlpha (0.10f));
+    g.drawText (text, r.translated (0.0f, 1.0f), j, false);
+    g.setColour (juce::Colours::black.withAlpha (0.35f));
+    g.drawText (text, r.translated (0.0f, -0.6f), j, false);
+    g.setColour (ink);
+    g.drawText (text, r, j, false);
+}
+
+void PatchCanvas::drawCable (juce::Graphics& g, juce::Point<float> a, juce::Point<float> b, juce::Colour c, float thickness, float wobble)
+{
+    // a cable hangs: the further apart the plugs, the deeper the sag (and one just plugged in still swings)
+    const float sag = 30.0f + 0.22f * a.getDistanceFrom (b) + wobble;
     juce::Path path;
     path.startNewSubPath (a);
     // straight up and down (columns line up) it would hide the jacks between: bow it aside
     const float bow = std::abs (a.x - b.x) < 60.0f ? 34.0f + 0.12f * std::abs (a.y - b.y) : 0.0f;
     path.cubicTo (a.translated (bow, sag), b.translated (bow, sag), b);
-    g.setColour (juce::Colours::black.withAlpha (0.55f));
-    g.strokePath (path, juce::PathStrokeType (thickness + 2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour (c);
-    g.strokePath (path, juce::PathStrokeType (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    // the plugs
-    for (auto p : { a, b })
+    const juce::PathStrokeType body (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+
+    // its shadow on the panels below: soft, and further down the further it hangs
+    for (int i = 0; i < 2; ++i)
     {
-        g.setColour (juce::Colours::black.withAlpha (0.6f));
-        g.fillEllipse (juce::Rectangle<float> (thickness + 7.0f, thickness + 7.0f).withCentre (p));
-        g.setColour (c.brighter (0.15f));
-        g.fillEllipse (juce::Rectangle<float> (thickness + 4.0f, thickness + 4.0f).withCentre (p));
+        g.setColour (juce::Colours::black.withAlpha (i == 0 ? 0.16f : 0.22f));
+        g.strokePath (path, juce::PathStrokeType (thickness + (i == 0 ? 7.0f : 3.0f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                      juce::AffineTransform::translation (2.0f, 5.0f + thickness * 0.6f));
+    }
+    // the cable: dark edges, its colour, a sheen along the top where the light catches it
+    g.setColour (c.darker (0.7f));
+    g.strokePath (path, juce::PathStrokeType (thickness + 1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (c);
+    g.strokePath (path, body);
+    g.setColour (juce::Colours::white.withAlpha (c.getPerceivedBrightness() > 0.6f ? 0.35f : 0.22f));
+    g.strokePath (path, juce::PathStrokeType (juce::jmax (0.8f, thickness * 0.3f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                  juce::AffineTransform::translation (-thickness * 0.15f, -thickness * 0.28f));
+
+    // the plugs: a boot in the cable's colour leading into a metal barrel at the jack, along the cable
+    for (int end = 0; end < 2; ++end)
+    {
+        const auto p = end == 0 ? a : b;
+        const auto dir = juce::Point<float> (bow * 0.35f, sag * 0.35f);       // (the way the cable leaves the jack)
+        const float ang = std::atan2 (dir.y, dir.x) - juce::MathConstants<float>::halfPi;
+        juce::Graphics::ScopedSaveState s (g);
+        g.addTransform (juce::AffineTransform::rotation (ang).translated (p.x, p.y));
+        const float w = thickness + 3.5f;
+        // barrel (nickel), then the boot
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillRoundedRectangle (juce::Rectangle<float> (-w * 0.5f + 1.5f, 1.5f, w, w * 2.6f), w * 0.3f);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffd8dad8), -w * 0.5f, 0.0f, juce::Colour (0xff6e716f), w * 0.5f, 0.0f, false));
+        g.fillRoundedRectangle (juce::Rectangle<float> (-w * 0.42f, -w * 0.35f, w * 0.84f, w * 0.9f), w * 0.2f);
+        g.setGradientFill (juce::ColourGradient (c.brighter (0.25f), -w * 0.5f, 0.0f, c.darker (0.45f), w * 0.5f, 0.0f, false));
+        g.fillRoundedRectangle (juce::Rectangle<float> (-w * 0.5f, w * 0.45f, w, w * 1.6f), w * 0.3f);
+        g.setColour (c.darker (0.6f));
+        for (int k = 1; k <= 3; ++k)                                         // (the boot's grip rings)
+            g.drawHorizontalLine ((int) (w * 0.45f + w * 0.45f * (float) k), -w * 0.42f, w * 0.42f);
     }
 }
 
@@ -859,13 +895,16 @@ void PatchCanvas::drawNormals (juce::Graphics& g) const
         g.drawText (juce::String ((int) grp.ends.size()), tag, juce::Justification::centred);
         multicores.push_back ({ std::get<0> (key), std::get<1> (key), std::get<2> (key), std::get<3> (key), mid });
     }
+    cordsSeen = true;
+    if (cordBorn.size() > 4096) cordBorn.clear();     // (pulled cables: forget them now and then)
 }
 
 void PatchCanvas::drawCables (juce::Graphics& g) const
 {
     multicores.clear();
     const juce::Colour midiCable (0xff1e1e20);
-    struct Group { std::vector<std::pair<juce::Point<float>, juce::Point<float>>> ends; juce::Colour colour; };
+    struct Group { std::vector<std::pair<juce::Point<float>, juce::Point<float>>> ends; juce::Colour colour; float wobble = 0.0f; };
+    const double now = juce::Time::getMillisecondCounterHiRes();
     std::map<std::tuple<int, int, int, int>, Group> groups;
 
     for (auto& [d, cord] : hub.getPatchbay().getAllCords())
@@ -881,13 +920,23 @@ void PatchCanvas::drawCables (juce::Graphics& g) const
         auto& grp = groups[{ sp, ssi, dp, dsi }];
         grp.colour = sj->midi ? midiCable : panels[(size_t) sp].colour;       // (MIDI: black 5-pin cable)
         grp.ends.push_back ({ sj->centre, dj->centre });
+        // just plugged in? (the cables there when the bay first opened don't swing)
+        const auto key = std::make_pair (cord.source, d);
+        auto it = cordBorn.find (key);
+        if (it == cordBorn.end()) it = cordBorn.emplace (key, cordsSeen ? now : 0.0).first;
+        const double age = (now - it->second) * 0.001;
+        if (age < 1.4)
+        {
+            grp.wobble = juce::jmax (grp.wobble, (float) (18.0 * std::exp (-age * 3.2) * std::sin (age * 13.0)));
+            swingingUntil = juce::jmax (swingingUntil, it->second + 1400.0);
+        }
     }
 
     for (auto& [key, grp] : groups)
     {
         if (showEveryCable || grp.ends.size() < 3)
         {
-            for (auto& [a, b] : grp.ends) drawCable (g, a, b, grp.colour, 3.5f);
+            for (auto& [a, b] : grp.ends) drawCable (g, a, b, grp.colour, 3.5f, grp.wobble);
             continue;
         }
         // a multicore: from the middle of the jacks it leaves to the middle of those it reaches
@@ -895,7 +944,7 @@ void PatchCanvas::drawCables (juce::Graphics& g) const
         for (auto& [x, y] : grp.ends) { a += x; b += y; }
         a /= (float) grp.ends.size();
         b /= (float) grp.ends.size();
-        drawCable (g, a, b, grp.colour, 8.0f);
+        drawCable (g, a, b, grp.colour, 8.0f, grp.wobble);
 
         const float sag = 30.0f + 0.22f * a.getDistanceFrom (b);
         const float bow = std::abs (a.x - b.x) < 60.0f ? 34.0f + 0.12f * std::abs (a.y - b.y) : 0.0f;

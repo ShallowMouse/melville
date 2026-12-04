@@ -232,6 +232,11 @@ target_link_libraries(Melville
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
+# on a Mac, MELVILLE's windows draw through OpenGL (on the graphics card; UI/GpuDrawing.h)
+if(APPLE)
+    target_link_libraries(Melville PRIVATE juce::juce_opengl)
+endif()
+
 if(MSVC)
     target_compile_options(Melville PRIVATE /bigobj)
 endif()
