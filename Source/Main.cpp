@@ -2236,6 +2236,9 @@ public:
     void shutdown() override
     {
         melville::AudioPool::get().setEnabled (false);      // (the audio workers, before the parts go)
+        // (and every window's graphics-card context, before any window or its content is deleted: a
+        //  context still attached while its window goes crashes on the Mac)
+        for (auto* g : melville::gpu::all()) g->detach();
         if (hub != nullptr)
         {
             props.getUserSettings()->setValue ("patch", hub->getPatchbay().toXml().get());
