@@ -59,6 +59,46 @@ int main()
     juce::ScopedJuceInitialiser_GUI juce;   // message manager for the hub's timer
     constexpr int n = 64;
 
+    // --- multicore: every item done exactly once, on and off, many jobs in a row; switching off mid-run
+    {
+        auto& pool = melville::AudioPool::get();
+        for (bool on : { false, true })
+        {
+            pool.setEnabled (on);
+            std::vector<std::atomic<int>> hits (40);
+            bool ok = true;
+            for (int job = 0; job < 20000; ++job)
+            {
+                const int items = 1 + job % 40;
+                for (int i = 0; i < items; ++i) hits[(size_t) i] = 0;
+                melville::forEachParallel (items, [&] (int i) { hits[(size_t) i].fetch_add (1); volatile float x = 0; for (int k = 0; k < 200; ++k) x = x + (float) k; });
+                for (int i = 0; i < items; ++i) ok = ok && hits[(size_t) i].load() == 1;
+            }
+            CHECK (ok);
+        }
+        std::atomic<bool> stop { false };
+        std::atomic<long> count { 0 };
+        std::thread audio ([&] { while (! stop) melville::forEachParallel (16, [&] (int) { count.fetch_add (1); }); });
+        for (int k = 0; k < 20; ++k) { pool.setEnabled (k % 2 == 0); juce::Thread::sleep (5); }
+        stop = true; audio.join();
+        CHECK (count.load() > 0);
+        // (how much faster: 48 tracks of a heavy chain, ~25 us each)
+        std::vector<float> sink (48);
+        auto heavy = [&] (int i) { float x = (float) i; for (int k = 0; k < 6000; ++k) x = x * 0.9999f + 0.5f; sink[(size_t) i] = x; };
+        double us[2] {};
+        for (bool on : { false, true })
+        {
+            pool.setEnabled (on);
+            juce::Thread::sleep (20);
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            for (int b = 0; b < 500; ++b) melville::forEachParallel (48, heavy);
+            us[on ? 1 : 0] = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1e6 / 500.0;
+        }
+        pool.setEnabled (false);
+        std::printf ("multicore: %d cores; 48 heavy chains %.0f us a block on one core, %.0f us on all\n",
+                     juce::SystemStats::getNumCpus(), us[0], us[1]);
+    }
+
     Hub hub;
     hub.prepareForTest (48000.0, n);
     auto* route = findNode<RouteBridge> (hub);

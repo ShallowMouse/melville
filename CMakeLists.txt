@@ -52,7 +52,8 @@ set(CORE_SOURCES
     Source/Core/Bridges.cpp
     Source/Core/AsioNode.cpp
     Source/Core/NetworkNode.cpp
-    Source/Hosted/MelvilleHosted.cpp)
+    Source/Hosted/MelvilleHosted.cpp
+    Source/Hosted/AudioPool.cpp)
 
 # the link headers MELVILLE's bridges share with the apps
 set(LINK_INCLUDES

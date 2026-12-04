@@ -17,6 +17,8 @@
 #include <functional>
 #include <map>
 
+#include "AudioPool.h"     // (multicore audio: melville::forEachParallel)
+
 namespace melville
 {
     /** Is this program MELVILLE (rather than the app on its own)? */

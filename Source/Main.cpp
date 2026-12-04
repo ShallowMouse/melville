@@ -1726,7 +1726,7 @@ public:
     }
 
     std::function<void()> onAddIrving;
-    std::function<void (bool)> onGpu;
+    std::function<void (bool)> onGpu, onMulticore;
     std::function<bool()> canAddIrving;
     std::function<void (const juce::String&)> onRemoveIrving;
 
@@ -1783,15 +1783,20 @@ public:
         m.addSectionHeader ("Theme");
         for (int i = 0; i < partui::numEras; ++i)
             m.addItem (i + 1, partui::eraName ((partui::Era) i), true, (int) partui::era() == i);
+        m.addSeparator();
         if (melville::gpu::available())
-        {
-            m.addSeparator();
             m.addItem (900, "Draw on the graphics card", true, melville::gpu::wanted().load());
+        {
+            auto& pool = melville::AudioPool::get();
+            const int cores = juce::SystemStats::getNumCpus();
+            m.addItem (901, "Use all processor cores for audio" + (cores > 1 ? " (" + juce::String (cores) + ")" : juce::String()),
+                       cores > 1, pool.isEnabled());
         }
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea (localAreaToGlobal (wordmarkArea)),
                          [this] (int r)
                          {
                              if (r == 900) { if (onGpu) onGpu (! melville::gpu::wanted().load()); return; }
+                             if (r == 901) { if (onMulticore) onMulticore (! melville::AudioPool::get().isEnabled()); return; }
                              if (r > 0 && onTheme) onTheme ((partui::Era) (r - 1));
                          });
     }
@@ -1874,6 +1879,12 @@ public:
         o.osxLibrarySubFolder = "Application Support";
         props.setStorageParameters (o);
         melville::gpu::wanted() = props.getUserSettings()->getBoolValue ("gpuDrawing", true);
+        // multicore audio (off unless chosen; MELVILLE_MULTICORE=1/0 overrides, for measuring)
+        {
+            bool multi = props.getUserSettings()->getBoolValue ("multicore", false);
+            if (const auto env = juce::SystemStats::getEnvironmentVariable ("MELVILLE_MULTICORE", {}); env.isNotEmpty()) multi = env.getIntValue() != 0;
+            melville::AudioPool::get().setEnabled (multi);
+        }
 
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
         // the theme (click MELVILLE's name): the decade the bars are dressed for
@@ -2002,6 +2013,12 @@ public:
             props.getUserSettings()->saveIfNeeded();
             melville::gpu::wanted() = on;
             melville::gpu::refreshAll();         // (every window: the parts', the bar, the patchbay...)
+        };
+        barContent->onMulticore = [this] (bool on)
+        {
+            props.getUserSettings()->setValue ("multicore", on);
+            props.getUserSettings()->saveIfNeeded();
+            melville::AudioPool::get().setEnabled (on);
         };
         barContent->onTheme = [this] (partui::Era e)
         {
@@ -2218,6 +2235,7 @@ public:
 
     void shutdown() override
     {
+        melville::AudioPool::get().setEnabled (false);      // (the audio workers, before the parts go)
         if (hub != nullptr)
         {
             props.getUserSettings()->setValue ("patch", hub->getPatchbay().toXml().get());
