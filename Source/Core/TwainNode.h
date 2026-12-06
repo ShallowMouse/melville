@@ -29,9 +29,22 @@ public:
     std::atomic<bool> dim { false }, mute { false }, mono { false }, talk { false };
     /** What the meter bridge shows: follow what you're doing (Hawthorne's tracks while anything's armed
         or recording, else WHITMAN's channels), or Hawthorne, or WHITMAN. */
-    enum MeterShows { meterFollow = 0, meterHawthorne, meterWhitman, numMeterShows };
+    enum MeterShows { meterFollow = 0, meterHawthorne, meterWhitman, meterTime, numMeterShows };
     std::atomic<int> meterShows { meterFollow };
-    static const char* meterShowsName (int m) { return m == meterHawthorne ? "HAWTHORNE" : m == meterWhitman ? "WHITMAN" : "FOLLOW"; }
+    static const char* meterShowsName (int m) { return m == meterHawthorne ? "HAWTHORNE" : m == meterWhitman ? "WHITMAN" : m == meterTime ? "TIME" : "FOLLOW"; }
+
+    /** The meter bridge's own settings (TWAIN's METER BRIDGE key): how every bridge draws. */
+    struct BridgeSettings
+    {
+        std::atomic<int> rotate { 0 };          // 0, 90, 180, 270: the screen mounted another way
+        std::atomic<int> rate { 30 };           // updates a second: 15, 30, 60
+        std::atomic<int> rows { 0 };            // 0: by itself (one row up to 40), else 1, 2 or 3
+        std::atomic<int> speed { 0 };           // 0 peak (instant up), 1 VU (300 ms)
+        std::atomic<float> hold { 1.5f };       // the peak held this long (s); 0 none
+        std::atomic<bool> mains { true };       // the master / main pair shown
+        std::atomic<bool> clock { true };       // the tape time in the bridge's top bar
+        std::atomic<int> rev { 0 };             // changes with any of it (MELVILLE sends it again)
+    } bridge;
     std::atomic<float> speakerTrim[numSpeakers] { { 1.0f }, { 1.0f }, { 1.0f } };
 
     /** EXT 1 and EXT 2's names, as set in TWAIN's settings ("PHONE", "REFS"...): the room's own,

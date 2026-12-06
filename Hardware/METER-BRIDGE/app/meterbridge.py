@@ -6,12 +6,16 @@ It finds MELVILLE by itself (a broadcast hello on UDP 8100 until MELVILLE answer
 HAWTHORNE box does; MELVILLE then sends it, 30 times a second:
   /meters/levels  i source (0 Hawthorne, 1 WHITMAN), i recording, b one byte a meter
                   (0 silence, else 1 + (dBFS + 80) * 2.5)
-  /meters/layout  i source, i mains, s names (a line each), s armed, s colours, s title, i busy
+  /meters/layout  i source (2: the time page), i mains, s names (a line each), s armed, s colours, s title, i busy
+  /meters/config  i rotate, i rate, i rows (0 by itself), i speed (0 peak, 1 VU), f hold, i mains, i clock
+                  (TWAIN's METER BRIDGE settings, taken at once)
+  /meters/time    s counter, s bar.beat, i deck (0 stop 1 play 2 rec 3 ffw 4 rew 5 reverse), s marker, s reel
 and pairing, settings and updates go as they do for HAWTHORNE (see MELVILLE's UI/OscControl.h).
 
 A push button between GPIO17 (pin 11) and GND (pin 9) is its PAIR button (any key on a keyboard, or
 a touch, does too); held 5 seconds it goes back to DHCP and finding MELVILLE by itself."""
 import json
+import math
 import os
 import secrets
 import socket
@@ -150,6 +154,10 @@ class Link:
             self.bridge.levels(args[0], args[1], args[2])
         elif a == "/meters/layout" and len(args) >= 7:
             self.bridge.layout(args[0], args[1], args[2], args[3], args[4], args[5], args[6])
+        elif a == "/meters/config" and len(args) >= 7:
+            self.bridge.configure(*args[:7])
+        elif a == "/meters/time" and len(args) >= 5:
+            self.bridge.tape(*args[:5])
         elif a == "/melville/pair":
             self.pair_asked = time.time()
             self.bridge.asking = True
@@ -293,6 +301,26 @@ class Bridge:
         self.layout_rev = 0
         self.asking = False
         self.message, self.message_at = "", 0.0
+        # TWAIN's settings (None: as the options file says)
+        self.rotate, self.rate, self.rows, self.speed, self.hold_s = None, 30, 0, 0, HOLD_S
+        self.show_mains, self.clock = True, True
+        self.config_rev = 0
+        # the tape transport
+        self.counter, self.bar_beat, self.deck, self.marker, self.reel, self.time_at = "", "", 0, "", "", 0.0
+
+    def configure(self, rotate, rate, rows, speed, hold, mains, clock):
+        with self.lock:
+            new = (int(rotate) % 360 if int(rotate) in (0, 90, 180, 270) else 0, max(10, min(60, int(rate))),
+                   max(0, min(3, int(rows))), 1 if int(speed) else 0, max(0.0, min(30.0, float(hold))), bool(mains), bool(clock))
+            old = (self.rotate, self.rate, self.rows, self.speed, self.hold_s, self.show_mains, self.clock)
+            if new != old:
+                (self.rotate, self.rate, self.rows, self.speed, self.hold_s, self.show_mains, self.clock) = new
+                self.config_rev += 1
+
+    def tape(self, counter, bar_beat, deck, marker, reel):
+        with self.lock:
+            self.counter, self.bar_beat, self.deck = str(counter), str(bar_beat), int(deck)
+            self.marker, self.reel, self.time_at = str(marker), str(reel), time.time()
 
     def layout(self, source, mains, names, armed, colours, title, busy):
         names = [n for n in str(names).split("\n")] if names else []
@@ -343,24 +371,34 @@ class Screen:
             self.display = pygame.display.set_mode((w, h))
         else:
             self.display = pygame.display.set_mode((w, h), pygame.FULLSCREEN)
-        rot = int(os.environ.get("METERBRIDGE_ROTATE", "0") or 0)
-        if rot == 0 and h > w:
-            rot = 90                          # (a bar screen that says it's portrait: draw it on its side)
-        self.rotate = rot % 360
-        self.W, self.H = (h, w) if self.rotate in (90, 270) else (w, h)
-        self.canvas = pygame.Surface((self.W, self.H)) if self.rotate else self.display
+        self.dw, self.dh = w, h
+        self.env_rotate = int(os.environ.get("METERBRIDGE_ROTATE", "0") or 0)
+        self._set_rotation(None)
         self.font_title = pygame.font.Font(None, 30)
         self.font_name = pygame.font.Font(None, 19)
         self.font_scale = pygame.font.Font(None, 17)
         self.font_small = pygame.font.Font(None, 15)
         self.font_big = pygame.font.Font(None, 64)
+        self.font_counter = pygame.font.Font(None, 300)
+        self.font_mid = pygame.font.Font(None, 110)
         self.rev = -1
+        self.config_rev = -1
         self.cols = []
         self.clock = pygame.time.Clock()
         self.last = time.time()
         self.born = self.last
 
-    # ---- layout: one row of meters, or two when there are many
+    def _set_rotation(self, twain):
+        """TWAIN's rotation (or, until MELVILLE says, the options file's); a portrait screen on its side."""
+        rot = twain if twain is not None else self.env_rotate
+        if twain is None and rot == 0 and self.dh > self.dw:
+            rot = 90                          # (a bar screen that says it's portrait: draw it on its side)
+        self.rotate = rot % 360
+        self.W, self.H = (self.dh, self.dw) if self.rotate in (90, 270) else (self.dw, self.dh)
+        self.canvas = self.pg.Surface((self.W, self.H)) if self.rotate else self.display
+        self.rev = -1                         # (laid out again)
+
+    # ---- layout: one row of meters, or more (TWAIN's track layout; by itself two past 40)
     def _layout(self):
         pg = self.pg
         b = self.bridge
@@ -368,7 +406,8 @@ class Screen:
         self.cols = []
         self.header = 34
         scale_w = 40
-        rows = 1 if n <= 40 else 2
+        rows = b.rows if b.rows else (1 if n <= 40 else 2)
+        rows = max(1, min(rows, n)) if n else 1
         per_row = (n + rows - 1) // rows if n else 0
         row_h = (self.H - self.header) // rows
         name_h = 22
@@ -440,6 +479,13 @@ class Screen:
             elif e.type == pg.QUIT:
                 raise SystemExit
         self.link.pair_tick()
+        if self.bridge.config_rev != self.config_rev:
+            with self.bridge.lock:
+                self.config_rev = self.bridge.config_rev
+                rotate = self.bridge.rotate
+            if rotate is not None and rotate != self.rotate:
+                self._set_rotation(rotate)
+            self.rev = -1
         now = time.time()
         dt = min(0.1, now - self.last)
         self.last = now
@@ -454,29 +500,50 @@ class Screen:
             if b.layout_rev != self.rev:
                 self.rev = b.layout_rev
                 self._layout()
-            # ballistics: up at once, down at 26 dB/s; the peak held 1.5 s; clip lamps 2 s
+            # ballistics: peak, up at once and down at 26 dB/s; or VU, 300 ms both ways (on the
+            # level, not the dB); the peak held as TWAIN says; clip lamps 2 s
             stale = now - b.levels_at > 1.0
+            vu = b.speed == 1
+            k = 1.0 - math.exp(-dt / 0.065) if vu else 0.0      # (99 % in about 300 ms)
             for i in range(len(b.level)):
                 lv = -120.0 if stale else b.level[i]
                 b.level[i] = -120.0
-                b.shown[i] = lv if lv > b.shown[i] else max(lv, b.shown[i] - FALL_DB_PER_S * dt)
-                if lv >= b.hold[i]:
-                    b.hold[i], b.hold_at[i] = lv, now
-                elif now - b.hold_at[i] > HOLD_S:
-                    b.hold[i] = max(lv, b.hold[i] - 2.0 * FALL_DB_PER_S * dt)
+                if vu:
+                    a0 = 10 ** (b.shown[i] / 20.0)
+                    a1 = a0 + (10 ** (lv / 20.0) - a0) * k
+                    b.shown[i] = 20.0 * math.log10(max(a1, 1e-6))
+                else:
+                    b.shown[i] = lv if lv > b.shown[i] else max(lv, b.shown[i] - FALL_DB_PER_S * dt)
+                top = b.shown[i] if vu else lv
+                if b.hold_s <= 0:
+                    b.hold[i] = -120.0
+                elif top >= b.hold[i]:
+                    b.hold[i], b.hold_at[i] = top, now
+                elif now - b.hold_at[i] > b.hold_s:
+                    b.hold[i] = max(top, b.hold[i] - 2.0 * FALL_DB_PER_S * dt)
                 if lv >= -0.1:
                     b.clip_at[i] = now
             shown, hold, clip = list(b.shown), list(b.hold), list(b.clip_at)
             names, armed, colours = list(b.names), list(b.armed), list(b.colours)
             title, recording, busy, mains = b.title, b.recording, b.busy, b.mains
+            time_page = b.source == 2
+            tape = (b.counter, b.bar_beat, b.deck, b.marker, b.reel) if now - b.time_at < 2.0 else None
+            clock = b.clock
+            if not b.show_mains and mains and not time_page:
+                cut = len(names) - mains        # (the master / main pair left off)
+                names, mains = names[:cut], 0
         c.fill((14, 14, 15))
-        self._header(title, recording)
-        if not names:
+        self._header(title, recording, tape if clock and not time_page else None)
+        if time_page:
+            self._time_page(tape)
+        elif not names:
             self._centre("WAITING FOR MELVILLE" if not self.link.connected() else "NOTHING TO METER")
         else:
             self._scales()
             flash_on = int(now * 3) % 2 == 0
             for i, rect, name_rect, _ in self.cols:
+                if i >= len(names):
+                    continue
                 key = (rect.w, rect.h)
                 c.blit(self.unlit[key], rect)
                 hgt = int(height_of(shown[i]) * rect.h)
@@ -501,19 +568,28 @@ class Screen:
         if shot and now - self.born > float(os.environ.get("METERBRIDGE_SHOT_AFTER", "8")):
             pg.image.save(self.canvas, shot)
             raise SystemExit
-        self.clock.tick(int(os.environ.get("METERBRIDGE_FPS", "40")))
+        self.clock.tick(int(os.environ.get("METERBRIDGE_FPS", "0")) or max(30, b.rate + 10))
 
     def _present(self):
         if self.rotate:
             self.display.blit(self.pg.transform.rotate(self.canvas, -self.rotate), (0, 0))
         self.pg.display.flip()
 
-    def _header(self, title, recording):
+    DECK = {0: ("STOP", (150, 150, 150)), 1: ("PLAY", (90, 220, 110)), 2: ("REC", (255, 60, 44)),
+            3: ("FFW  >>", (240, 196, 90)), 4: ("<<  REW", (240, 196, 90)), 5: ("< REVERSE", (110, 200, 190))}
+
+    def _header(self, title, recording, tape=None):
         pg, c = self.pg, self.canvas
         pg.draw.rect(c, (24, 24, 26), (0, 0, self.W, self.header))
         pg.draw.line(c, (60, 60, 64), (0, self.header - 1), (self.W, self.header - 1))
         t = self.font_title.render(title or "MELVILLE", True, (232, 228, 214))
         c.blit(t, (14, (self.header - t.get_height()) // 2))
+        if tape:                      # the tape time in the middle of the top bar
+            counter, bar_beat, deck, _, _ = tape
+            word, col = self.DECK.get(deck, self.DECK[0])
+            text = counter + ("    " + bar_beat if bar_beat else "") + "    " + word
+            m = self.font_title.render(text, True, col if deck else (232, 228, 214))
+            c.blit(m, ((self.W - m.get_width()) // 2, (self.header - m.get_height()) // 2))
         right = "MELVILLE" if self.link.connected() else "LOOKING FOR MELVILLE"
         col = (110, 200, 190) if self.link.connected() else (200, 120, 60)
         if recording:
@@ -558,6 +634,48 @@ class Screen:
             label = label[:-1]
             t = font.render(label, True, ink)
         c.blit(t, (rect.centerx - t.get_width() // 2, rect.centery - t.get_height() // 2))
+
+    def _time_page(self, tape):
+        """The tape transport, big: the counter, the bar and beat, what the deck's doing, the marker."""
+        pg, c = self.pg, self.canvas
+        if tape is None:
+            self._centre("WAITING FOR MELVILLE" if not self.link.connected() else "NO TAPE TIME")
+            return
+        counter, bar_beat, deck, marker, reel = tape
+        word, col = self.DECK.get(deck, self.DECK[0])
+        top, bottom = self.header, self.H
+        portrait = self.W < self.H
+        big = self.font_counter if not portrait else self.font_mid
+        t = big.render(counter or "--:--:--.-", True, (255, 186, 64))       # (an amber counter)
+        while t.get_width() > self.W - 40 and big.get_height() > 40:
+            big = self.pg.font.Font(None, int(big.get_height() * 0.85))
+            t = big.render(counter or "--:--:--.-", True, (255, 186, 64))
+        # a dark readout window behind it
+        win = pg.Rect(0, 0, t.get_width() + 60, t.get_height() + 10)
+        win.centerx = self.W // 2
+        win.y = top + (bottom - top - win.h - 110) // 2
+        pg.draw.rect(c, (6, 6, 6), win, border_radius=8)
+        pg.draw.rect(c, (54, 54, 58), win, 2, border_radius=8)
+        c.blit(t, (win.centerx - t.get_width() // 2, win.centery - t.get_height() // 2 + 6))
+        # under it: the deck's state lamp, the bar and beat, the marker
+        y = win.bottom + 22
+        lamp = self.font_mid.render(word, True, col)
+        bits = [lamp]
+        if bar_beat:
+            bits.append(self.font_mid.render("BAR " + bar_beat, True, (232, 228, 214)))
+        if marker:
+            bits.append(self.font_mid.render(marker.upper(), True, (110, 200, 190)))
+        gap = 90
+        total = sum(b.get_width() for b in bits) + gap * (len(bits) - 1)
+        scale = min(1.0, (self.W - 40) / max(1, total))
+        x = (self.W - total * scale) / 2
+        for b in bits:
+            if scale < 1.0:
+                b = pg.transform.smoothscale(b, (int(b.get_width() * scale), int(b.get_height() * scale)))
+            c.blit(b, (int(x), y))
+            x += b.get_width() + gap * scale
+        if deck == 2 and int(time.time() * 2) % 2 == 0:
+            pg.draw.circle(c, (255, 50, 36), (win.x - 30, win.centery), 14)
 
     def _centre(self, text):
         t = self.font_big.render(text, True, (90, 90, 96))

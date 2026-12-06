@@ -37,7 +37,7 @@
 //   /twain/source/mix  /twain/source/2track  /twain/source/ext1  /twain/source/ext2     press
 //   /twain/speakers/a  /twain/speakers/b  /twain/speakers/c                            press
 //   /twain/dim  /twain/mute  /twain/mono                                     press: on / off
-//   /twain/meters/follow  /twain/meters/hawthorne  /twain/meters/whitman     press: what the meter bridge shows
+//   /twain/meters/follow  /hawthorne  /whitman  /time                       press: what the meter bridge shows
 //   /twain/ref                                                 press: the level to 0 dB
 //   /twain/level f       0..1 = -60 .. +6 dB (a knob)
 //   /twain/level/step f  half-dB steps, + or - (what an encoder sends)
@@ -581,6 +581,7 @@ private:
         if (a == "/twain/meters/follow")    { onPress ([&] { twain.meterShows = TwainNode::meterFollow; }); return; }
         if (a == "/twain/meters/hawthorne") { onPress ([&] { twain.meterShows = TwainNode::meterHawthorne; }); return; }
         if (a == "/twain/meters/whitman")   { onPress ([&] { twain.meterShows = TwainNode::meterWhitman; }); return; }
+        if (a == "/twain/meters/time")      { onPress ([&] { twain.meterShows = TwainNode::meterTime; }); return; }
         if (a == "/twain/ref")  { onPress ([&] { twain.monitorLevel = 1.0f; });         return; }
         if (a == "/twain/level" && m.hasValue)
         {
@@ -648,7 +649,7 @@ private:
         int type = typeEverything;
         juce::uint32 lastHeard = 0;                  // 0: listed, not heard from yet
         std::map<juce::String, juce::String> sent;
-        int meterSource = -1, meterRev = -1;         // a meter bridge: what it was last told it shows
+        int meterSource = -1, meterRev = -1, configRev = -1;   // a meter bridge: what it was last told
         juce::uint32 meterLayoutSent = 0;
     };
 
@@ -657,8 +658,12 @@ private:
     // WHITMAN's channels), and what they are when that changes (and every 2 s, for one just woken).
     //   /meters/levels  i source (0 Hawthorne, 1 WHITMAN), i recording, b one byte a meter:
     //                   0 silence, else 1 + (dBFS + 80) * 2.5  (-80 .. +21.6 dBFS, 0.4 dB steps)
-    //   /meters/layout  i source, i mains (the last ones: master / main L R), s names (one a line),
+    //   /meters/layout  i source (2: the time page), i mains (the last ones: master / main L R), s names (one a line),
     //                   s armed ("1"/"0" each), s colours ("rrggbb" or "" each, by commas), s title, i busy
+    //   /meters/config  i rotate, i rate, i rows (0 by itself), i speed (0 peak, 1 VU), f hold s, i mains, i clock
+    //                   (TWAIN's METER BRIDGE settings; on a change and every 2 s)
+    //   /meters/time    s counter (hh:mm:ss.t), s bar.beat (or ""), i deck (0 stop, 1 play, 2 rec, 3 ffw, 4 rew, 5 reverse),
+    //                   s marker, s reel (each update, when the time page or the top bar's clock wants it)
     struct MeterTimer : juce::Timer
     {
         explicit MeterTimer (OscControl& o) : owner (o) {}
@@ -666,6 +671,7 @@ private:
         OscControl& owner;
     };
     MeterTimer meterTimer { *this };
+    juce::int64 lastTapePos = -1;
 
     static juce::uint8 meterCode (float peak) noexcept
     {
@@ -693,22 +699,68 @@ private:
         const int follow = lay[bridge::hawthorne].busy || lay[bridge::whitman].names.isEmpty() ? (int) bridge::hawthorne : (int) bridge::whitman;
         const int recording = melville::transport().recording.load() ? 1 : 0;
         const auto now = juce::Time::getMillisecondCounter();
+        auto& bs = twain.bridge;
+        if (const int ms = 1000 / juce::jlimit (10, 60, bs.rate.load()); meterTimer.getTimerInterval() != ms) meterTimer.startTimer (ms);
+
+        // the tape transport, for the time page and the top bar's clock
+        auto& t = melville::transport();
+        const auto pos = t.position.load();
+        const bool rolling = melville::isRolling();
+        const bool reversing = (t.deckLamps.load() & lampReversing) != 0;
+        int deck = t.recording.load() ? 2 : rolling ? (reversing ? 5 : 1) : 0;
+        if (! rolling && lastTapePos >= 0 && std::abs (pos - lastTapePos) > (juce::int64) (t.reelRate.load() * 0.02))
+            deck = pos > lastTapePos ? 3 : 4;                    // (moving with the deck stopped: winding)
+        lastTapePos = pos;
+        const auto counter = clockText ((double) pos / juce::jmax (1.0, t.reelRate.load()), true);
+        const auto barBeat = t.barBeatState.load() == 1 ? juce::String (t.bar.load()) + "." + juce::String (t.beat.load()) : juce::String();
+        juce::String marker;
+        {
+            const juce::SpinLock::ScopedLockType sl (t.markerLock);
+            marker = t.markerNow;
+        }
+        const auto reelTitle = lay[bridge::hawthorne].title;
         for (auto& [host, sf] : surfaces)
         {
             if (sf.type != typeMeters || ! sf.connected) continue;
             const int shows = twain.meterShows.load();          // (TWAIN's METER BRIDGE keys)
-            const int src = shows == 1 ? (int) bridge::hawthorne : shows == 2 ? (int) bridge::whitman : follow;
+            const bool timePage = shows == TwainNode::meterTime;
+            const int src = shows == TwainNode::meterHawthorne ? (int) bridge::hawthorne : shows == TwainNode::meterWhitman ? (int) bridge::whitman : follow;
             const auto& l = lay[(size_t) src];
-            if (sf.meterSource != src || sf.meterRev != l.rev || now - sf.meterLayoutSent > 2000u)
+            const bool every2 = now - sf.meterLayoutSent > 2000u;
+            if (sf.configRev != bs.rev.load() || every2)
             {
-                sf.meterSource = src;
-                sf.meterRev = l.rev;
-                sf.meterLayoutSent = now;
-                sf.sender->send ("/meters/layout", juce::OSCArgument (src), juce::OSCArgument (l.mains),
-                                 juce::OSCArgument (l.names.joinIntoString ("\n")), juce::OSCArgument (l.armed),
-                                 juce::OSCArgument (l.colours), juce::OSCArgument (l.title), juce::OSCArgument (l.busy ? 1 : 0));
+                sf.configRev = bs.rev.load();
+                sf.sender->send ("/meters/config", juce::OSCArgument (bs.rotate.load()), juce::OSCArgument (bs.rate.load()), juce::OSCArgument (bs.rows.load()),
+                                 juce::OSCArgument (bs.speed.load()), juce::OSCArgument (bs.hold.load()), juce::OSCArgument (bs.mains.load() ? 1 : 0),
+                                 juce::OSCArgument (bs.clock.load() ? 1 : 0));
             }
-            sf.sender->send ("/meters/levels", juce::OSCArgument (src), juce::OSCArgument (recording), juce::OSCArgument (levels[(size_t) src]));
+            if (timePage)
+            {
+                if (sf.meterSource != 2 || every2)
+                {
+                    sf.meterSource = 2;
+                    sf.meterRev = -1;
+                    sf.meterLayoutSent = now;
+                    sf.sender->send ("/meters/layout", juce::OSCArgument (2), juce::OSCArgument (0), juce::OSCArgument (juce::String()),
+                                     juce::OSCArgument (juce::String()), juce::OSCArgument (juce::String()), juce::OSCArgument (reelTitle), juce::OSCArgument (0));
+                }
+            }
+            else
+            {
+                if (sf.meterSource != src || sf.meterRev != l.rev || every2)
+                {
+                    sf.meterSource = src;
+                    sf.meterRev = l.rev;
+                    sf.meterLayoutSent = now;
+                    sf.sender->send ("/meters/layout", juce::OSCArgument (src), juce::OSCArgument (l.mains),
+                                     juce::OSCArgument (l.names.joinIntoString ("\n")), juce::OSCArgument (l.armed),
+                                     juce::OSCArgument (l.colours), juce::OSCArgument (l.title), juce::OSCArgument (l.busy ? 1 : 0));
+                }
+                sf.sender->send ("/meters/levels", juce::OSCArgument (src), juce::OSCArgument (recording), juce::OSCArgument (levels[(size_t) src]));
+            }
+            if (timePage || bs.clock.load())
+                sf.sender->send ("/meters/time", juce::OSCArgument (counter), juce::OSCArgument (barBeat), juce::OSCArgument (deck),
+                                 juce::OSCArgument (marker), juce::OSCArgument (reelTitle));
         }
     }
 
@@ -751,6 +803,7 @@ private:
         lamp ("/twain/meters/follow", twain.meterShows.load() == TwainNode::meterFollow);
         lamp ("/twain/meters/hawthorne", twain.meterShows.load() == TwainNode::meterHawthorne);
         lamp ("/twain/meters/whitman", twain.meterShows.load() == TwainNode::meterWhitman);
+        lamp ("/twain/meters/time", twain.meterShows.load() == TwainNode::meterTime);
         const float db = levelDb (twain.monitorLevel.load());
         lamp ("/twain/ref", std::abs (db) < 0.25f);
         o.push_back ({ "/twain/level", false, (db + 60.0f) / 66.0f, {} });

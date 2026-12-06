@@ -24,6 +24,14 @@ inline std::unique_ptr<juce::XmlElement> twainToXml (const TwainNode& t)
     x->setAttribute ("talkLevel", (double) t.talkLevel.load());
     x->setAttribute ("mono", t.mono.load());
     x->setAttribute ("meters", t.meterShows.load());
+    auto* mb = x->createNewChildElement ("METERBRIDGE");
+    mb->setAttribute ("rotate", t.bridge.rotate.load());
+    mb->setAttribute ("rate", t.bridge.rate.load());
+    mb->setAttribute ("rows", t.bridge.rows.load());
+    mb->setAttribute ("speed", t.bridge.speed.load());
+    mb->setAttribute ("hold", (double) t.bridge.hold.load());
+    mb->setAttribute ("mains", t.bridge.mains.load());
+    mb->setAttribute ("clock", t.bridge.clock.load());
     x->setAttribute ("ext1Name", t.customExtName (0));
     x->setAttribute ("ext2Name", t.customExtName (1));
     for (int s = 0; s < TwainNode::numSpeakers; ++s) x->setAttribute ("trim" + juce::String (s), (double) t.speakerTrim[s].load());
@@ -51,6 +59,18 @@ inline void twainFromXml (TwainNode& t, const juce::XmlElement& x)
     t.talkLevel = (float) x.getDoubleAttribute ("talkLevel", t.talkLevel.load());
     t.mono = x.getBoolAttribute ("mono", false);
     t.meterShows = juce::jlimit (0, (int) TwainNode::numMeterShows - 1, x.getIntAttribute ("meters", TwainNode::meterFollow));
+    if (auto* mb = x.getChildByName ("METERBRIDGE"))
+    {
+        const int r = mb->getIntAttribute ("rotate", 0);
+        t.bridge.rotate = r == 90 || r == 180 || r == 270 ? r : 0;
+        t.bridge.rate = juce::jlimit (10, 60, mb->getIntAttribute ("rate", 30));
+        t.bridge.rows = juce::jlimit (0, 3, mb->getIntAttribute ("rows", 0));
+        t.bridge.speed = juce::jlimit (0, 1, mb->getIntAttribute ("speed", 0));
+        t.bridge.hold = (float) juce::jlimit (0.0, 30.0, mb->getDoubleAttribute ("hold", 1.5));
+        t.bridge.mains = mb->getBoolAttribute ("mains", true);
+        t.bridge.clock = mb->getBoolAttribute ("clock", true);
+        ++t.bridge.rev;
+    }
     if (x.hasAttribute ("ext1Name")) t.setExtName (0, x.getStringAttribute ("ext1Name"));
     if (x.hasAttribute ("ext2Name")) t.setExtName (1, x.getStringAttribute ("ext2Name"));
     for (int s = 0; s < TwainNode::numSpeakers; ++s) t.speakerTrim[s] = (float) x.getDoubleAttribute ("trim" + juce::String (s), 1.0);
@@ -225,6 +245,8 @@ public:
         const auto accent = Colours::forPart ("twain");
         settingsKey.onClick = [this] { showSettings(); };
         addAndMakeVisible (settingsKey);
+        bridgeKey.onClick = [this] { showBridgeSettings(); };
+        addAndMakeVisible (bridgeKey);
 
         // --- monitor source
         for (int s = 0; s < TwainNode::numSources; ++s)
@@ -262,7 +284,8 @@ public:
             b->onClick = [this, m] { twain.meterShows = m; };
             b->setTooltip (m == TwainNode::meterFollow ? "The meter bridge follows what you're doing: Hawthorne's tracks while anything's armed or recording, WHITMAN's channels otherwise"
                          : m == TwainNode::meterHawthorne ? "The meter bridge shows Hawthorne's tracks (and its master)"
-                         : "The meter bridge shows WHITMAN's channels (and its main pair)");
+                         : m == TwainNode::meterWhitman ? "The meter bridge shows WHITMAN's channels (and its main pair)"
+                         : "The meter bridge shows the tape transport: the time, bar and beat, what the deck's doing and the marker");
             addAndMakeVisible (b);
         }
         // --- level, dim, mute, mono, talk
@@ -484,7 +507,7 @@ public:
     {
         auto r = getLocalBounds();
         headerArea = r.removeFromTop (partui::headerHeight);
-        partui::placeKeys (headerArea.withTrimmedBottom (2).reduced (14, 0), { &settingsKey });
+        partui::placeKeys (headerArea.withTrimmedBottom (2).reduced (14, 0), { &bridgeKey, &settingsKey });
         r = r.reduced (12);
         roomArea = r.removeFromLeft (300);
         r.removeFromLeft (10);
@@ -522,7 +545,8 @@ public:
             a.removeFromTop (14);
             meterCaption = a.removeFromTop (16);
             row = a.removeFromTop (30);
-            for (auto* b : meterButtons) b->setBounds (row.removeFromLeft (w3).reduced (2, 0));
+            const int w4 = row.getWidth() / TwainNode::numMeterShows;
+            for (auto* b : meterButtons) b->setBounds (row.removeFromLeft (w4).reduced (2, 0));
         }
 
         {
@@ -650,6 +674,83 @@ private:
 
     juce::Rectangle<int> headerArea;
     partui::Key settingsKey { "Settings: the dim level, each speaker set's trim and what EXT 1 and EXT 2 are called", partui::Icon::settings, Colours::forPart ("twain") };
+
+    partui::Key bridgeKey { "The meter bridge: which way up its screen is, how often it updates, how the tracks are laid out, how the meters move",
+                            partui::Icon::meters, Colours::forPart ("twain") };
+
+    /** The meter bridge's settings (how it draws; what it shows is the METER BRIDGE keys'). Every
+        bridge takes them at once. */
+    void showBridgeSettings()
+    {
+        struct Panel : juce::Component
+        {
+            explicit Panel (TwainNode::BridgeSettings& b) : bs (b)
+            {
+                auto combo = [this] (juce::ComboBox& c, const juce::StringArray& items, int selected, std::function<void (int)> f, const juce::String& tip)
+                {
+                    c.addItemList (items, 1);
+                    c.setSelectedItemIndex (selected, juce::dontSendNotification);
+                    c.onChange = [&c, f, this] { f (c.getSelectedItemIndex()); ++bs.rev; };
+                    c.setTooltip (tip);
+                    addAndMakeVisible (c);
+                };
+                const int rot = bs.rotate.load();
+                combo (rotate, { "Normal", "On its side (90)", "Upside down (180)", "On its other side (270)" }, rot / 90,
+                       [this] (int i) { bs.rotate = i * 90; }, "Which way up the bridge's screen is mounted");
+                const int rate = bs.rate.load();
+                combo (rate15, { "15 a second", "30 a second", "60 a second" }, rate <= 15 ? 0 : rate <= 30 ? 1 : 2,
+                       [this] (int i) { bs.rate = i == 0 ? 15 : i == 1 ? 30 : 60; },
+                       "How often the meters move. 60 is smoothest; 15 is lightest on the network (Wi-Fi)");
+                combo (rows, { "By itself (one row up to 40 tracks)", "One row", "Two rows", "Three rows" }, bs.rows.load(),
+                       [this] (int i) { bs.rows = i; }, "How the tracks are laid out on the screen");
+                combo (speed, { "Peak (instant, falls back)", "VU (300 ms, both ways)" }, bs.speed.load(),
+                       [this] (int i) { bs.speed = i; }, "How the bars move: as a peak meter or as a VU");
+                const float h = bs.hold.load();
+                combo (hold, { "None", "1.5 s", "3 s", "10 s" }, h <= 0.0f ? 0 : h <= 1.6f ? 1 : h <= 3.1f ? 2 : 3,
+                       [this] (int i) { bs.hold = i == 0 ? 0.0f : i == 1 ? 1.5f : i == 2 ? 3.0f : 10.0f; }, "How long each bar's peak stays lit");
+                mains.setButtonText ("Show the master / main pair");
+                mains.setToggleState (bs.mains.load(), juce::dontSendNotification);
+                mains.onClick = [this] { bs.mains = mains.getToggleState(); ++bs.rev; };
+                clock.setButtonText ("The tape time in the bridge's top bar");
+                clock.setToggleState (bs.clock.load(), juce::dontSendNotification);
+                clock.onClick = [this] { bs.clock = clock.getToggleState(); ++bs.rev; };
+                for (auto* t : { &mains, &clock }) addAndMakeVisible (t);
+                setSize (520, 330);
+            }
+            void paint (juce::Graphics& g) override
+            {
+                g.fillAll (Colours::panel);
+                g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+                g.setColour (Colours::forPart ("twain"));
+                g.drawText ("SCREEN", 18, 10, 200, 20, juce::Justification::centredLeft);
+                g.drawText ("METERS", 18, 112, 200, 20, juce::Justification::centredLeft);
+                g.setFont (juce::Font (juce::FontOptions (13.0f)));
+                g.setColour (Colours::text);
+                for (auto [c, text] : { std::pair<juce::Component*, const char*> (&rotate, "Mounted"), std::pair<juce::Component*, const char*> (&rate15, "Updates"),
+                                        std::pair<juce::Component*, const char*> (&rows, "Track layout"), std::pair<juce::Component*, const char*> (&speed, "Meters move"),
+                                        std::pair<juce::Component*, const char*> (&hold, "Peak hold") })
+                    g.drawText (text, 18, c->getY(), 130, c->getHeight(), juce::Justification::centredLeft);
+                g.setColour (Colours::textDim);
+                g.setFont (juce::Font (juce::FontOptions (12.0f)));
+                g.drawText ("What it shows (Hawthorne, WHITMAN, the time) is TWAIN's METER BRIDGE keys.", 18, getHeight() - 28, getWidth() - 36, 18,
+                            juce::Justification::centredLeft);
+            }
+            void resized() override
+            {
+                rotate.setBounds (150, 36, 260, 24);
+                rate15.setBounds (150, 66, 260, 24);
+                rows.setBounds (150, 138, 300, 24);
+                speed.setBounds (150, 168, 300, 24);
+                hold.setBounds (150, 198, 160, 24);
+                mains.setBounds (150, 230, 340, 24);
+                clock.setBounds (150, 258, 340, 24);
+            }
+            TwainNode::BridgeSettings& bs;
+            juce::ComboBox rotate, rate15, rows, speed, hold;
+            juce::ToggleButton mains, clock;
+        };
+        melville::showPanel (std::make_unique<Panel> (twain.bridge), "METER BRIDGE settings", "twain");
+    }
 
     /** TWAIN's settings: how far DIM (and talkback) takes the monitor down, each speaker set's trim
         (to match them), and where the phones page is. */
