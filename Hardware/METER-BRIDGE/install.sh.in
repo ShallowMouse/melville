@@ -24,6 +24,8 @@ done
 echo "== MELVILLE meter bridge: installing"
 apt-get update -qq
 apt-get install -y -qq python3 python3-pygame python3-gpiozero openssl curl >/dev/null
+# the screen through KMS/DRM wants Mesa's EGL and GBM (Lite leaves them out)
+apt-get install -y -qq libegl1 libgles2 libgbm1 libegl-mesa0 libgl1-mesa-dri >/dev/null 2>&1 || true
 
 mkdir -p /opt/meterbridge/releases /etc/meterbridge /var/lib/meterbridge
 base64 -d > /etc/meterbridge/signing_key.pem <<'KEY'
@@ -68,6 +70,14 @@ PY
 {
   echo "METERBRIDGE_ROTATE=$ROTATE"
 } > /etc/meterbridge/options
+
+# the display driver: the KMS one (Bookworm has it already; older images may not)
+CONFIG=/boot/firmware/config.txt; [ -f "$CONFIG" ] || CONFIG=/boot/config.txt
+if [ -f "$CONFIG" ] && ! grep -q "^dtoverlay=vc4-kms-v3d" "$CONFIG"; then
+  sed -i 's/^dtoverlay=vc4-fkms-v3d/#&/' "$CONFIG"
+  echo "dtoverlay=vc4-kms-v3d" >> "$CONFIG"
+  echo "   (the KMS display driver switched on: reboot once it's done)"
+fi
 
 # the screen: no console on it, no blanking; and its mode if told
 CMDLINE=/boot/firmware/cmdline.txt; [ -f "$CMDLINE" ] || CMDLINE=/boot/cmdline.txt

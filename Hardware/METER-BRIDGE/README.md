@@ -65,3 +65,11 @@ release.
 
 Trying it on a computer: `METERBRIDGE_WINDOW=1 METERBRIDGE_STATE=/tmp/mb METERBRIDGE_HTTP=8080 python3 app/meterbridge.py`
 (Esc quits). A MELVILLE on the same computer: list it as a METER BRIDGE at 127.0.0.1.
+
+## If the screen stays black (or the log says "EGL not initialised")
+
+It draws through KMS/DRM, which wants Mesa's EGL and GBM; the installer adds them and switches
+the KMS display driver on (reboot after). If KMS/DRM still won't start, the bridge tries each
+DRM card in turn and then draws straight onto the framebuffer (/dev/fb0) instead — slower, but
+it works. `journalctl -u meterbridge` says which it used.
+

@@ -356,21 +356,63 @@ class Bridge:
 
 
 # --------------------------------------------------------------------------------------------- drawing
+class Framebuffer:
+    """/dev/fb0, drawn on directly: for when SDL's KMS/DRM won't start (no EGL)."""
+
+    def __init__(self, path=None):
+        import mmap
+        self.path = path or os.environ.get("METERBRIDGE_FB", "/dev/fb0")
+        name = os.path.basename(self.path)
+        sysfs = os.environ.get("METERBRIDGE_FB_SYSFS", "/sys/class/graphics/" + name)     # (tests: a stand-in)
+
+        def read(f):
+            with open(os.path.join(sysfs, f)) as fh:
+                return fh.read().strip()
+        self.w, self.h = (int(v) for v in read("virtual_size").split(","))
+        self.bpp = int(read("bits_per_pixel"))
+        try:
+            self.stride = int(read("stride"))
+        except (OSError, ValueError):
+            self.stride = self.w * self.bpp // 8
+        if self.bpp not in (16, 32):
+            raise RuntimeError("%s: %d bits a pixel" % (self.path, self.bpp))
+        self.file = open(self.path, "r+b")
+        self.map = mmap.mmap(self.file.fileno(), self.stride * self.h)
+
+    def surface(self, pg):
+        masks = (0xF800, 0x07E0, 0x001F, 0) if self.bpp == 16 else (0xFF0000, 0x00FF00, 0x0000FF, 0)
+        self.frame = pg.Surface((self.w, self.h), 0, self.bpp, masks)
+        return self.frame
+
+    def show(self, surface):
+        data = surface.get_buffer().raw
+        row = self.w * self.bpp // 8
+        pitch = surface.get_pitch()
+        if pitch == row == self.stride:
+            self.map.seek(0)
+            self.map.write(data)
+        else:
+            for y in range(self.h):
+                self.map[y * self.stride:y * self.stride + row] = data[y * pitch:y * pitch + row]
+
+
 class Screen:
     def __init__(self, bridge, link, state):
         import pygame
         self.pg = pygame
         self.bridge, self.link, self.state = bridge, link, state
-        pygame.display.init()
-        pygame.font.init()
-        pygame.mouse.set_visible(False)
-        info = pygame.display.Info()
-        w, h = info.current_w or 1920, info.current_h or 480
+        self.fb = None
         if os.environ.get("METERBRIDGE_WINDOW"):
+            pygame.display.init()
             w, h = 1920, 480
             self.display = pygame.display.set_mode((w, h))
         else:
-            self.display = pygame.display.set_mode((w, h), pygame.FULLSCREEN)
+            self.display, w, h = self._open_screen()
+        pygame.font.init()
+        try:
+            pygame.mouse.set_visible(False)
+        except pygame.error:
+            pass
         self.dw, self.dh = w, h
         self.env_rotate = int(os.environ.get("METERBRIDGE_ROTATE", "0") or 0)
         self._set_rotation(None)
@@ -387,6 +429,33 @@ class Screen:
         self.clock = pygame.time.Clock()
         self.last = time.time()
         self.born = self.last
+
+    def _open_screen(self):
+        """The screen: SDL's KMS/DRM on each DRM card in turn (newer kernels put the display on
+        card1, the 3D unit on card0); if none comes up (no EGL / GBM), straight onto the Linux
+        framebuffer (/dev/fb0) instead."""
+        pg = self.pg
+        why = []
+        if os.environ.get("SDL_VIDEODRIVER", "kmsdrm") == "kmsdrm":
+            cards = sorted(int(n[4:]) for n in os.listdir("/dev/dri") if n.startswith("card") and n[4:].isdigit()) \
+                if os.path.isdir("/dev/dri") else []
+            for index in (cards or [0]):
+                os.environ["SDL_VIDEODRIVER"] = "kmsdrm"
+                os.environ["SDL_KMSDRM_DEVICE_INDEX"] = str(index)
+                try:
+                    pg.display.init()
+                    info = pg.display.Info()
+                    w, h = info.current_w or 1920, info.current_h or 480
+                    return pg.display.set_mode((w, h), pg.FULLSCREEN), w, h
+                except pg.error as e:
+                    why.append("card%d: %s" % (index, e))
+                    pg.display.quit()
+        fb = Framebuffer()                     # (raises if there's no framebuffer either)
+        print("meter bridge: KMS/DRM didn't start (%s); drawing on %s" % ("; ".join(why) or "not tried", fb.path), flush=True)
+        os.environ["SDL_VIDEODRIVER"] = "dummy"          # (events and fonts still want a display)
+        pg.display.init()
+        self.fb = fb
+        return fb.surface(pg), fb.w, fb.h
 
     def _set_rotation(self, twain):
         """TWAIN's rotation (or, until MELVILLE says, the options file's); a portrait screen on its side."""
@@ -573,7 +642,10 @@ class Screen:
     def _present(self):
         if self.rotate:
             self.display.blit(self.pg.transform.rotate(self.canvas, -self.rotate), (0, 0))
-        self.pg.display.flip()
+        if self.fb is not None:
+            self.fb.show(self.display)
+        else:
+            self.pg.display.flip()
 
     DECK = {0: ("STOP", (150, 150, 150)), 1: ("PLAY", (90, 220, 110)), 2: ("REC", (255, 60, 44)),
             3: ("FFW  >>", (240, 196, 90)), 4: ("<<  REW", (240, 196, 90)), 5: ("< REVERSE", (110, 200, 190))}
