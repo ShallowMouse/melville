@@ -23,6 +23,7 @@ inline std::unique_ptr<juce::XmlElement> twainToXml (const TwainNode& t)
     x->setAttribute ("dimLevel", (double) t.dimLevel.load());
     x->setAttribute ("talkLevel", (double) t.talkLevel.load());
     x->setAttribute ("mono", t.mono.load());
+    x->setAttribute ("meters", t.meterShows.load());
     x->setAttribute ("ext1Name", t.customExtName (0));
     x->setAttribute ("ext2Name", t.customExtName (1));
     for (int s = 0; s < TwainNode::numSpeakers; ++s) x->setAttribute ("trim" + juce::String (s), (double) t.speakerTrim[s].load());
@@ -49,6 +50,7 @@ inline void twainFromXml (TwainNode& t, const juce::XmlElement& x)
     t.dimLevel = (float) x.getDoubleAttribute ("dimLevel", t.dimLevel.load());
     t.talkLevel = (float) x.getDoubleAttribute ("talkLevel", t.talkLevel.load());
     t.mono = x.getBoolAttribute ("mono", false);
+    t.meterShows = juce::jlimit (0, (int) TwainNode::numMeterShows - 1, x.getIntAttribute ("meters", TwainNode::meterFollow));
     if (x.hasAttribute ("ext1Name")) t.setExtName (0, x.getStringAttribute ("ext1Name"));
     if (x.hasAttribute ("ext2Name")) t.setExtName (1, x.getStringAttribute ("ext2Name"));
     for (int s = 0; s < TwainNode::numSpeakers; ++s) t.speakerTrim[s] = (float) x.getDoubleAttribute ("trim" + juce::String (s), 1.0);
@@ -250,6 +252,19 @@ public:
             b->addMouseListener (this, false);
             addAndMakeVisible (b);
         }
+        // --- the meter bridge: what it shows
+        for (int m = 0; m < TwainNode::numMeterShows; ++m)
+        {
+            auto* b = meterButtons.add (new juce::TextButton (TwainNode::meterShowsName (m)));
+            b->setClickingTogglesState (true);
+            b->setRadioGroupId (3);
+            b->setColour (juce::TextButton::buttonOnColourId, accent.darker (0.3f));
+            b->onClick = [this, m] { twain.meterShows = m; };
+            b->setTooltip (m == TwainNode::meterFollow ? "The meter bridge follows what you're doing: Hawthorne's tracks while anything's armed or recording, WHITMAN's channels otherwise"
+                         : m == TwainNode::meterHawthorne ? "The meter bridge shows Hawthorne's tracks (and its master)"
+                         : "The meter bridge shows WHITMAN's channels (and its main pair)");
+            addAndMakeVisible (b);
+        }
         // --- level, dim, mute, mono, talk
         level.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         level.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -378,7 +393,7 @@ public:
 
         // silkscreen over each group
         g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-        for (auto& [r, text] : { std::pair (sourceCaption, "SOURCE"), std::pair (speakerCaption, "SPEAKERS"), std::pair (talkCaption, "TALKBACK") })
+        for (auto& [r, text] : { std::pair (sourceCaption, "SOURCE"), std::pair (speakerCaption, "SPEAKERS"), std::pair (talkCaption, "TALKBACK"), std::pair (meterCaption, "METER BRIDGE") })
         {
             g.setColour (silk.withAlpha (0.8f));
             g.drawText (text, r, juce::Justification::centredLeft);
@@ -504,6 +519,10 @@ public:
             talk.setBounds (row.removeFromLeft (row.getWidth() / 2).reduced (2, 2));
             row.removeFromLeft (8);
             talkLevel.setBounds (row.withSizeKeepingCentre (row.getWidth(), 14));
+            a.removeFromTop (14);
+            meterCaption = a.removeFromTop (16);
+            row = a.removeFromTop (30);
+            for (auto* b : meterButtons) b->setBounds (row.removeFromLeft (w3).reduced (2, 0));
         }
 
         {
@@ -562,6 +581,7 @@ public:
             if (s == TwainNode::ext1 || s == TwainNode::ext2) sources[s]->setButtonText (twain.sourceName (s, true));
         }
         for (int s = 0; s < speakerButtons.size(); ++s) speakerButtons[s]->setToggleState (twain.speakers.load() == s, juce::dontSendNotification);
+        for (int m = 0; m < meterButtons.size(); ++m) meterButtons[m]->setToggleState (twain.meterShows.load() == m, juce::dontSendNotification);
         dim.setToggleState (twain.dim.load(), juce::dontSendNotification);
         mute.setToggleState (twain.mute.load(), juce::dontSendNotification);
         mono.setToggleState (twain.mono.load(), juce::dontSendNotification);
@@ -765,12 +785,12 @@ private:
     int ticks = 0;
     static constexpr int rowLabelW = 230;
 
-    juce::OwnedArray<juce::TextButton> sources, speakerButtons;
+    juce::OwnedArray<juce::TextButton> sources, speakerButtons, meterButtons;
     juce::Slider level, talkLevel;
     juce::TextButton dim { "DIM" }, mute { "MUTE" }, mono { "MONO" }, talk { "TALK" };
     juce::OwnedArray<juce::Slider> cells, mixKnobs, clickKnobs, feedLevels;
 
-    juce::Rectangle<int> roomArea, feedsArea, sourceCaption, speakerCaption, talkCaption, monitorMeter;
+    juce::Rectangle<int> roomArea, feedsArea, sourceCaption, speakerCaption, talkCaption, meterCaption, monitorMeter;
     std::vector<juce::Rectangle<int>> rowAreas, colHeads, feedMeters;
     juce::StringArray rowNames;
     std::vector<int> shownRows;                     // the rows drawn: cue inputs with something cabled, then MIX and CLICK

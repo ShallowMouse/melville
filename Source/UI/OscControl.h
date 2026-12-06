@@ -37,6 +37,7 @@
 //   /twain/source/mix  /twain/source/2track  /twain/source/ext1  /twain/source/ext2     press
 //   /twain/speakers/a  /twain/speakers/b  /twain/speakers/c                            press
 //   /twain/dim  /twain/mute  /twain/mono                                     press: on / off
+//   /twain/meters/follow  /twain/meters/hawthorne  /twain/meters/whitman     press: what the meter bridge shows
 //   /twain/ref                                                 press: the level to 0 dB
 //   /twain/level f       0..1 = -60 .. +6 dB (a knob)
 //   /twain/level/step f  half-dB steps, + or - (what an encoder sends)
@@ -577,6 +578,9 @@ private:
         if (a == "/twain/dim")  { onPress ([&] { twain.dim  = ! twain.dim.load(); });  return; }
         if (a == "/twain/mute") { onPress ([&] { twain.mute = ! twain.mute.load(); }); return; }
         if (a == "/twain/mono") { onPress ([&] { twain.mono = ! twain.mono.load(); }); return; }
+        if (a == "/twain/meters/follow")    { onPress ([&] { twain.meterShows = TwainNode::meterFollow; }); return; }
+        if (a == "/twain/meters/hawthorne") { onPress ([&] { twain.meterShows = TwainNode::meterHawthorne; }); return; }
+        if (a == "/twain/meters/whitman")   { onPress ([&] { twain.meterShows = TwainNode::meterWhitman; }); return; }
         if (a == "/twain/ref")  { onPress ([&] { twain.monitorLevel = 1.0f; });         return; }
         if (a == "/twain/level" && m.hasValue)
         {
@@ -692,8 +696,7 @@ private:
         for (auto& [host, sf] : surfaces)
         {
             if (sf.type != typeMeters || ! sf.connected) continue;
-            const auto* d = deviceAt (host);
-            const int shows = d != nullptr ? d->shows : 0;
+            const int shows = twain.meterShows.load();          // (TWAIN's METER BRIDGE keys)
             const int src = shows == 1 ? (int) bridge::hawthorne : shows == 2 ? (int) bridge::whitman : follow;
             const auto& l = lay[(size_t) src];
             if (sf.meterSource != src || sf.meterRev != l.rev || now - sf.meterLayoutSent > 2000u)
@@ -745,6 +748,9 @@ private:
         lamp ("/twain/dim", twain.dim.load());
         lamp ("/twain/mute", twain.mute.load());
         lamp ("/twain/mono", twain.mono.load());
+        lamp ("/twain/meters/follow", twain.meterShows.load() == TwainNode::meterFollow);
+        lamp ("/twain/meters/hawthorne", twain.meterShows.load() == TwainNode::meterHawthorne);
+        lamp ("/twain/meters/whitman", twain.meterShows.load() == TwainNode::meterWhitman);
         const float db = levelDb (twain.monitorLevel.load());
         lamp ("/twain/ref", std::abs (db) < 0.25f);
         o.push_back ({ "/twain/level", false, (db + 60.0f) / 66.0f, {} });

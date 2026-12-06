@@ -27,6 +27,11 @@ public:
     std::atomic<int> source { mix }, speakers { 0 };
     std::atomic<float> monitorLevel { 1.0f }, dimLevel { 0.1f }, talkLevel { 1.0f };
     std::atomic<bool> dim { false }, mute { false }, mono { false }, talk { false };
+    /** What the meter bridge shows: follow what you're doing (Hawthorne's tracks while anything's armed
+        or recording, else WHITMAN's channels), or Hawthorne, or WHITMAN. */
+    enum MeterShows { meterFollow = 0, meterHawthorne, meterWhitman, numMeterShows };
+    std::atomic<int> meterShows { meterFollow };
+    static const char* meterShowsName (int m) { return m == meterHawthorne ? "HAWTHORNE" : m == meterWhitman ? "WHITMAN" : "FOLLOW"; }
     std::atomic<float> speakerTrim[numSpeakers] { { 1.0f }, { 1.0f }, { 1.0f } };
 
     /** EXT 1 and EXT 2's names, as set in TWAIN's settings ("PHONE", "REFS"...): the room's own,

@@ -3,8 +3,9 @@
 A Raspberry Pi Zero 2 W and a 1920 x 480 bar screen (HDMI) showing MELVILLE's meters as LED
 bargraphs: Hawthorne's tracks (up to 96, on two rows past 40) and its master, or WHITMAN's
 channels and its main pair. It follows what you're doing — Hawthorne's tracks while anything is
-armed or recording, WHITMAN's channels otherwise — or stays on one (MELVILLE → INTERFACE →
-CONTROL SURFACE → the bridge → EDIT → *A meter bridge shows*).
+armed or recording, WHITMAN's channels otherwise — or stays on one: TWAIN's **METER BRIDGE**
+keys (FOLLOW / HAWTHORNE / WHITMAN), on its window or a TWAIN surface (`/twain/meters/follow`,
+`/hawthorne`, `/whitman`).
 
 The bars: green to -12 dBFS (0 VU is -18 dBFS), amber to -3, red above; up at once, down at
 26 dB/s; the peak held 1.5 s; a clip lamp over each bar for 2 s. Armed tracks' names are red,
