@@ -89,6 +89,8 @@ namespace melville
         std::atomic<int> barBeatState { 0 };                 // 1: bar / beat are set; -1: the reel has no tempo; 0: no reel
         juce::SpinLock markerLock;
         juce::String markerNow, markerNext;                  // (under markerLock)
+        juce::StringArray markerList;                        // every marker, in time order (under markerLock)
+        int markerIndex = -1;                                //   the one the tape's in (-1: before the first)
     };
 
     /** A hardware transport's keys for the deck (Transport::deck). */

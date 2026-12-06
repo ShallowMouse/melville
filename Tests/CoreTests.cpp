@@ -99,6 +99,43 @@ int main()
                      juce::SystemStats::getNumCpus(), us[0], us[1]);
     }
 
+    // --- TWAIN: a meter bridge's scope (what it's monitoring, and the correlation), and each bridge's pages
+    {
+        TwainNode tw;
+        tw.prepare (48000.0, 512);
+        std::vector<std::vector<float>> ins ((size_t) TwainNode::numIns, std::vector<float> (512, 0.0f));
+        std::vector<std::vector<float>> outs (64, std::vector<float> (512, 0.0f));
+        std::vector<const float*> ip; std::vector<float*> op;
+        for (auto& v : ins) ip.push_back (v.data());
+        for (auto& v : outs) op.push_back (v.data());
+        auto run = [&] (float rSign)
+        {
+            for (int b = 0; b < 12; ++b)
+            {
+                for (int k = 0; k < 512; ++k)
+                {
+                    const float x = 0.5f * std::sin ((float) (b * 512 + k) * 0.031f);
+                    ins[TwainNode::mixL][(size_t) k] = x;
+                    ins[TwainNode::mixR][(size_t) k] = rSign * x;
+                }
+                tw.process (ip.data(), op.data(), 512);
+            }
+            std::vector<std::pair<float, float>> pts;
+            float corr = 0.0f;
+            tw.takeScope (pts, corr, 256);
+            return std::make_pair (pts.size(), corr);
+        };
+        const auto inPhase = run (1.0f), outOfPhase = run (-1.0f);
+        CHECK (inPhase.first == 256 && inPhase.second > 0.99f);
+        CHECK (outOfPhase.second < -0.99f);
+        tw.setPage ("meters-0001", TwainNode::pageTime, "[{\"type\":\"clock\",\"x\":0,\"y\":0,\"w\":1,\"h\":1}]");
+        tw.setPage ("meters-0001", TwainNode::pageShape, "3840x2160");
+        CHECK (tw.pagesFor ("meters-0001")[TwainNode::pageTime].contains ("clock"));
+        CHECK (tw.pagesFor ("meters-0001")[TwainNode::pageShape] == "3840x2160");
+        CHECK (tw.pagesFor ("meters-0002")[TwainNode::pageTime].isEmpty());       // (each bridge its own)
+        std::printf ("TWAIN: scope %d points, correlation %+.2f in phase, %+.2f out\n", (int) inPhase.first, inPhase.second, outOfPhase.second);
+    }
+
     Hub hub;
     hub.prepareForTest (48000.0, n);
     auto* route = findNode<RouteBridge> (hub);

@@ -9,6 +9,8 @@
 
 #include "Node.h"
 #include <array>
+#include <map>
+#include <vector>
 
 namespace melville
 {
@@ -46,6 +48,46 @@ public:
         std::atomic<bool> clock { true };       // the tape time in the bridge's top bar
         std::atomic<int> rev { 0 };             // changes with any of it (MELVILLE sends it again)
     } bridge;
+
+    /** Each meter bridge's own page designs (TWAIN's page designer), by the bridge's serial: a
+        JSON list of blocks for each of its pages (HAWTHORNE, WHITMAN, TIME); "" is the built-in page. */
+    enum BridgePage { pageHawthorne = 0, pageWhitman, pageTime, numBridgePages, pageShape = numBridgePages /* (the designer's: the screen's shape, "1920x480") */ };
+    using PageSet = std::array<juce::String, numBridgePages + 1>;
+    PageSet pagesFor (const juce::String& serial) const
+    {
+        const juce::ScopedLock sl (pagesLock);
+        auto it = bridgePages.find (serial);
+        return it != bridgePages.end() ? it->second : PageSet {};
+    }
+    void setPage (const juce::String& serial, int page, const juce::String& json)
+    {
+        {
+            const juce::ScopedLock sl (pagesLock);
+            bridgePages[serial][(size_t) juce::jlimit (0, (int) numBridgePages, page)] = json;
+        }
+        ++pagesRev;
+    }
+    std::map<juce::String, PageSet> allPages() const { const juce::ScopedLock sl (pagesLock); return bridgePages; }
+    void setAllPages (std::map<juce::String, PageSet> p) { { const juce::ScopedLock sl (pagesLock); bridgePages = std::move (p); } ++pagesRev; }
+    std::atomic<int> pagesRev { 0 };
+
+    /** The scope: what TWAIN's monitoring (before its level), for a bridge's goniometer. Copies out
+        the newest n points (spread over the last 4096 samples) and their correlation. */
+    void takeScope (std::vector<std::pair<float, float>>& pts, float& corr, int n) const
+    {
+        pts.clear();
+        const int w = scopeWrite.load (std::memory_order_acquire);
+        const int span = 4096, step = juce::jmax (1, span / juce::jmax (1, n));
+        double lr = 0.0, ll = 0.0, rr = 0.0;
+        for (int k = span; k > 0; k -= step)
+        {
+            const int i = (w - k + scopeSize) & (scopeSize - 1);
+            const float l = scopeL[(size_t) i], r = scopeR[(size_t) i];
+            pts.emplace_back (l, r);
+            lr += l * r; ll += l * l; rr += r * r;
+        }
+        corr = ll > 1.0e-9 && rr > 1.0e-9 ? (float) (lr / std::sqrt (ll * rr)) : 0.0f;
+    }
     std::atomic<float> speakerTrim[numSpeakers] { { 1.0f }, { 1.0f }, { 1.0f } };
 
     /** EXT 1 and EXT 2's names, as set in TWAIN's settings ("PHONE", "REFS"...): the room's own,
@@ -192,6 +234,11 @@ public:
         float* oR = out[2 * sp + 1];
         const float target = targetMonitorGain() * speakerTrim[sp].load (std::memory_order_relaxed);
         const bool isMono = mono.load (std::memory_order_relaxed);
+        {
+            int w = scopeWrite.load (std::memory_order_relaxed);
+            for (int k = 0; k < n; ++k, w = (w + 1) & (scopeSize - 1)) { scopeL[(size_t) w] = srcL[k]; scopeR[(size_t) w] = srcR[k]; }
+            scopeWrite.store (w, std::memory_order_release);
+        }
         const float step = (target - smoothedMon) / (float) juce::jmax (1, n);
         float peak = 0.0f;
         for (int k = 0; k < n; ++k)
@@ -208,6 +255,12 @@ public:
     }
 
 private:
+    mutable juce::CriticalSection pagesLock;
+    std::map<juce::String, PageSet> bridgePages;
+    static constexpr int scopeSize = 8192;
+    std::array<float, scopeSize> scopeL {}, scopeR {};
+    std::atomic<int> scopeWrite { 0 };
+
     float targetMonitorGain() const noexcept
     {
         if (mute.load (std::memory_order_relaxed)) return 0.0f;

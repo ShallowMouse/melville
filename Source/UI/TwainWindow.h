@@ -9,6 +9,7 @@
 #include "../../Shared/PartHeader.h"
 #include "../Hosted/MelvilleHosted.h"
 #include "../Core/Hub.h"
+#include "BridgeDesigner.h"
 
 namespace melville
 {
@@ -33,6 +34,18 @@ inline std::unique_ptr<juce::XmlElement> twainToXml (const TwainNode& t)
     mb->setAttribute ("hold", (double) t.bridge.hold.load());
     mb->setAttribute ("mains", t.bridge.mains.load());
     mb->setAttribute ("clock", t.bridge.clock.load());
+    for (auto& [serial, set] : t.allPages())
+    {
+        auto* pe = mb->createNewChildElement ("PAGES");
+        pe->setAttribute ("bridge", serial);
+        for (int p = 0; p <= TwainNode::numBridgePages; ++p)
+            if (set[(size_t) p].isNotEmpty())
+            {
+                auto* e = pe->createNewChildElement ("PAGE");
+                e->setAttribute ("page", p);
+                e->addTextElement (set[(size_t) p]);
+            }
+    }
     x->setAttribute ("ext1Name", t.customExtName (0));
     x->setAttribute ("ext2Name", t.customExtName (1));
     for (int s = 0; s < TwainNode::numSpeakers; ++s) x->setAttribute ("trim" + juce::String (s), (double) t.speakerTrim[s].load());
@@ -71,6 +84,12 @@ inline void twainFromXml (TwainNode& t, const juce::XmlElement& x)
         t.bridge.hold = (float) juce::jlimit (0.0, 30.0, mb->getDoubleAttribute ("hold", 1.5));
         t.bridge.mains = mb->getBoolAttribute ("mains", true);
         t.bridge.clock = mb->getBoolAttribute ("clock", true);
+        std::map<juce::String, TwainNode::PageSet> pages;
+        for (auto* pe : mb->getChildWithTagNameIterator ("PAGES"))
+            for (auto* e : pe->getChildWithTagNameIterator ("PAGE"))
+                pages[pe->getStringAttribute ("bridge")][(size_t) juce::jlimit (0, (int) TwainNode::numBridgePages, e->getIntAttribute ("page"))]
+                    = e->getAllSubText().trim();
+        t.setAllPages (std::move (pages));
         ++t.bridge.rev;
     }
     if (x.hasAttribute ("ext1Name")) t.setExtName (0, x.getStringAttribute ("ext1Name"));
@@ -607,6 +626,7 @@ public:
 
     std::function<juce::String()> phonesUrl;      // the players' web page (shown on the panel)
     std::function<juce::String()> oscStatus;      // the OSC control surface: where it listens
+    std::function<std::vector<BridgeDesigner::Bridge>()> meterBridges;    // the meter bridges in INTERFACE's list (serial, name)
 
     void refresh()
     {
@@ -761,8 +781,12 @@ private:
     {
         struct Panel : juce::Component
         {
-            explicit Panel (TwainNode::BridgeSettings& b) : bs (b)
+            explicit Panel (TwainNode::BridgeSettings& b, std::function<void()> design) : bs (b)
             {
+                designPages.setButtonText ("Design its pages...");
+                designPages.setTooltip ("Lay out each bridge's HAWTHORNE, WHITMAN and TIME pages yourself: meters, a big VU, the tape counter, markers, a scope");
+                designPages.onClick = design;
+                addAndMakeVisible (designPages);
                 auto combo = [this] (juce::ComboBox& c, const juce::StringArray& items, int selected, std::function<void (int)> f, const juce::String& tip)
                 {
                     c.addItemList (items, 1);
@@ -821,12 +845,20 @@ private:
                 hold.setBounds (150, 198, 160, 24);
                 mains.setBounds (150, 230, 340, 24);
                 clock.setBounds (150, 258, 340, 24);
+                designPages.setBounds (getWidth() - 200, 10, 182, 26);
             }
             TwainNode::BridgeSettings& bs;
             juce::ComboBox rotate, rate15, rows, speed, hold;
             juce::ToggleButton mains, clock;
+            juce::TextButton designPages;
         };
-        melville::showPanel (std::make_unique<Panel> (twain.bridge), "METER BRIDGE settings", "twain");
+        melville::showPanel (std::make_unique<Panel> (twain.bridge, [this] { showDesigner(); }), "METER BRIDGE settings", "twain");
+    }
+
+    void showDesigner()
+    {
+        melville::showPanel (std::make_unique<BridgeDesigner> (twain, meterBridges ? meterBridges() : std::vector<BridgeDesigner::Bridge>()),
+                             "METER BRIDGE pages", "twain");
     }
 
     /** TWAIN's settings: how far DIM (and talkback) takes the monitor down, each speaker set's trim

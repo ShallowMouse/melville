@@ -651,6 +651,9 @@ private:
         std::map<juce::String, juce::String> sent;
         int meterSource = -1, meterRev = -1, configRev = -1;   // a meter bridge: what it was last told
         juce::uint32 meterLayoutSent = 0;
+        int pagesRev = -1;                           //   its page designs, and the markers
+        juce::uint32 pagesSent = 0;
+        juce::String markersSent;
     };
 
     //==========================================================================
@@ -664,6 +667,11 @@ private:
     //                   (TWAIN's METER BRIDGE settings; on a change and every 2 s)
     //   /meters/time    s counter (hh:mm:ss.t), s bar.beat (or ""), i deck (0 stop, 1 play, 2 rec, 3 ffw, 4 rew, 5 reverse),
     //                   s marker, s reel (each update, when the time page or the top bar's clock wants it)
+    //   /meters/page    i page (0 HAWTHORNE, 1 WHITMAN, 2 TIME), s its design: TWAIN's page designer's blocks
+    //                   for this bridge, as JSON ("" the built-in page) (on a change and every 5 s)
+    //   /meters/markers s the reel's markers (one a line), i the one the tape's in (on a change and every 2 s)
+    //   /meters/scope   b TWAIN's monitor L R, a signed byte each (256 pairs), f their correlation
+    //                   (each update, while the page showing has a scope on it)
     struct MeterTimer : juce::Timer
     {
         explicit MeterTimer (OscControl& o) : owner (o) {}
@@ -719,6 +727,16 @@ private:
             marker = t.markerNow;
         }
         const auto reelTitle = lay[bridge::hawthorne].title;
+        juce::String markerLines;
+        int markerIndex = -1;
+        {
+            const juce::SpinLock::ScopedLockType sl (t.markerLock);
+            markerLines = t.markerList.joinIntoString ("\n");
+            markerIndex = t.markerIndex;
+        }
+        juce::MemoryBlock scopeBytes;
+        float corr = 0.0f;
+        bool scopeTaken = false;
         for (auto& [host, sf] : surfaces)
         {
             if (sf.type != typeMeters || ! sf.connected) continue;
@@ -761,7 +779,49 @@ private:
             if (timePage || bs.clock.load())
                 sf.sender->send ("/meters/time", juce::OSCArgument (counter), juce::OSCArgument (barBeat), juce::OSCArgument (deck),
                                  juce::OSCArgument (marker), juce::OSCArgument (reelTitle));
+
+            // its own page designs (by its serial), the markers, and the scope if a page shows one
+            const auto pages = twain.pagesFor (serialOf (host));
+            if (sf.pagesRev != twain.pagesRev.load() || now - sf.pagesSent > 5000u)
+            {
+                sf.pagesRev = twain.pagesRev.load();
+                sf.pagesSent = now;
+                for (int p = 0; p < TwainNode::numBridgePages; ++p)
+                    sf.sender->send ("/meters/page", juce::OSCArgument (p), juce::OSCArgument (pages[(size_t) p]));
+            }
+            const auto key = markerLines + "|" + juce::String (markerIndex);
+            if (sf.markersSent != key || every2)
+            {
+                sf.markersSent = key;
+                sf.sender->send ("/meters/markers", juce::OSCArgument (markerLines), juce::OSCArgument (markerIndex));
+            }
+            const auto& showing = pages[(size_t) (timePage ? TwainNode::pageTime : src == bridge::whitman ? TwainNode::pageWhitman : TwainNode::pageHawthorne)];
+            if (showing.contains ("\"scope\""))
+            {
+                if (! scopeTaken)
+                {
+                    std::vector<std::pair<float, float>> pts;
+                    twain.takeScope (pts, corr, 256);
+                    scopeBytes.setSize (pts.size() * 2);
+                    auto* d = static_cast<juce::int8*> (scopeBytes.getData());
+                    for (size_t k = 0; k < pts.size(); ++k)
+                    {
+                        d[2 * k] = (juce::int8) juce::jlimit (-127, 127, juce::roundToInt (pts[k].first * 127.0f));
+                        d[2 * k + 1] = (juce::int8) juce::jlimit (-127, 127, juce::roundToInt (pts[k].second * 127.0f));
+                    }
+                    scopeTaken = true;
+                }
+                sf.sender->send ("/meters/scope", juce::OSCArgument (scopeBytes), juce::OSCArgument (corr));
+            }
         }
+    }
+
+    /** A bridge's serial (what its page designs are kept by), from the device list; its address if unknown. */
+    juce::String serialOf (const juce::String& host) const
+    {
+        for (auto& d : settings.devices)
+            if (d.host == host && d.serial.isNotEmpty()) return d.serial;
+        return host;
     }
 
     Surface& surfaceFor (const juce::String& host, int type, int replyPort)

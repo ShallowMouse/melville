@@ -10,6 +10,9 @@ HAWTHORNE box does; MELVILLE then sends it, 30 times a second:
   /meters/config  i rotate, i rate, i rows (0 by itself), i speed (0 peak, 1 VU), f hold, i mains, i clock
                   (TWAIN's METER BRIDGE settings, taken at once)
   /meters/time    s counter, s bar.beat, i deck (0 stop 1 play 2 rec 3 ffw 4 rew 5 reverse), s marker, s reel
+  /meters/page    i page (0 HAWTHORNE, 1 WHITMAN, 2 TIME), s its design (JSON; "" the built-in page)
+  /meters/markers s the song's markers (a line each), i the one the tape's in (-1 none)
+  /meters/scope   b the mix's L R pairs (a signed byte each), f the correlation
 and pairing, settings and updates go as they do for HAWTHORNE (see MELVILLE's UI/OscControl.h).
 
 A push button between GPIO17 (pin 11) and GND (pin 9) is its PAIR button (any key on a keyboard, or
@@ -26,6 +29,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import net      # noqa: E402
 import osc      # noqa: E402
+import pages    # noqa: E402
 import update   # noqa: E402
 
 VERSION = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")).read().strip()
@@ -159,6 +163,12 @@ class Link:
             self.bridge.configure(*args[:7])
         elif a == "/meters/time" and len(args) >= 5:
             self.bridge.tape(*args[:5])
+        elif a == "/meters/page" and len(args) >= 2:
+            self.bridge.page(args[0], args[1])
+        elif a == "/meters/markers" and len(args) >= 2:
+            self.bridge.set_markers(args[0], args[1])
+        elif a == "/meters/scope" and len(args) >= 2:
+            self.bridge.set_scope(args[0], args[1])
         elif a == "/melville/pair":
             self.pair_asked = time.time()
             self.bridge.asking = True
@@ -308,6 +318,39 @@ class Bridge:
         self.config_rev = 0
         # the tape transport
         self.counter, self.bar_beat, self.deck, self.marker, self.reel, self.time_at = "", "", 0, "", "", 0.0
+        # designed pages (MELVILLE's page designer; none: the built-in ones), markers, the scope
+        self.pages, self.page_text = {}, {}
+        self.markers, self.marker_now = [], -1
+        self.scope, self.corr, self.scope_at = [], 0.0, 0.0
+
+    def page(self, which, text):
+        text = str(text)
+        with self.lock:
+            if self.page_text.get(int(which)) == text:
+                return
+            self.page_text[int(which)] = text
+            try:
+                design = pages.parse(json.loads(text)) if text.strip() else []
+            except ValueError:
+                design = []
+            if design:
+                self.pages[int(which)] = design
+            else:
+                self.pages.pop(int(which), None)
+
+    def set_markers(self, lines, now):
+        with self.lock:
+            self.markers = [m for m in str(lines).split("\n") if m] if lines else []
+            self.marker_now = int(now)
+
+    def set_scope(self, blob, corr):
+        b = bytes(blob)
+        pts = []
+        for k in range(0, len(b) - 1, 2):
+            l, r = b[k], b[k + 1]
+            pts.append(((l - 256 if l > 127 else l) / 127.0, (r - 256 if r > 127 else r) / 127.0))
+        with self.lock:
+            self.scope, self.corr, self.scope_at = pts, float(corr), time.time()
 
     def configure(self, rotate, rate, rows, speed, hold, mains, clock):
         with self.lock:
@@ -417,15 +460,10 @@ class Screen:
         self.dw, self.dh = w, h
         self.env_rotate = int(os.environ.get("METERBRIDGE_ROTATE", "0") or 0)
         self._set_rotation(None)
-        self.font_title = pygame.font.Font(None, 30)
-        self.font_name = pygame.font.Font(None, 19)
-        self.font_scale = pygame.font.Font(None, 17)
-        self.font_small = pygame.font.Font(None, 15)
-        self.font_big = pygame.font.Font(None, 64)
-        self.font_counter = pygame.font.Font(None, 300)
-        self.font_mid = pygame.font.Font(None, 110)
         self.rev = -1
         self.config_rev = -1
+        pages.height_of = height_of
+        self.pages = pages.Pages(self)
         self.cols = []
         self.clock = pygame.time.Clock()
         self.last = time.time()
@@ -478,7 +516,24 @@ class Screen:
         self.rotate = rot % 360
         self.W, self.H = (self.dh, self.dw) if self.rotate in (90, 270) else (self.dw, self.dh)
         self.canvas = self.pg.Surface((self.W, self.H)) if self.rotate else self.display
+        # everything sized for a 1920 x 480 bar, then scaled to this screen (a 3840 x 960 bar
+        # draws twice as big; a 4K 16:9 screen, twice as big in more rows)
+        self.k = max(1.0, min(self.W / 1920.0, self.H / 480.0))
+        F = lambda px: self.pg.font.Font(None, self.S(px))
+        self.font_title, self.font_name, self.font_scale, self.font_small = F(30), F(19), F(17), F(15)
+        self.font_big, self.font_counter, self.font_mid = F(64), F(300), F(110)
         self.rev = -1                         # (laid out again)
+
+    def _font(self, px):
+        """A font of this many pixels (kept: making one each frame is slow on a Zero)."""
+        cache = self.__dict__.setdefault("_fonts", {})
+        if px not in cache:
+            cache[px] = self.pg.font.Font(None, px)
+        return cache[px]
+
+    def S(self, v):
+        """A size on a 1920 x 480 bar, on this screen."""
+        return max(1, int(round(v * self.k)))
 
     # ---- layout: one row of meters, or more (TWAIN's track layout; by itself two past 40)
     def _layout(self):
@@ -486,30 +541,34 @@ class Screen:
         b = self.bridge
         n = len(b.names)
         self.cols = []
-        self.header = 34
-        scale_w = 40
-        rows = b.rows if b.rows else (1 if n <= 40 else 2)
+        S = self.S
+        self.header = S(34)
+        scale_w = S(40)
+        # by itself: up to 40 tracks a row on a 4:1 bar, fewer as the screen gets squarer (more
+        # rows on a 16:9 screen, so it fills with meters, not with very tall ones)
+        per_row_max = max(8, int(40 * (self.W / float(self.H)) / 4.0))
+        rows = b.rows if b.rows else max(1, -(-n // per_row_max))
         rows = max(1, min(rows, n)) if n else 1
         per_row = (n + rows - 1) // rows if n else 0
         row_h = (self.H - self.header) // rows
-        name_h = 22
-        self.meter_h = row_h - name_h - 14
-        mains_gap = 18
+        name_h = S(22)
+        self.meter_h = row_h - name_h - S(14)
+        mains_gap = S(18)
         for r in range(rows):
             first = r * per_row
             count = min(per_row, n - first)
             if count <= 0:
                 continue
             has_mains = b.mains and first + count == n
-            usable = self.W - scale_w - 10 - (mains_gap if has_mains else 0)
+            usable = self.W - scale_w - S(10) - (mains_gap if has_mains else 0)
             w = max(8, usable // max(1, per_row))
-            x = scale_w + 4
-            y = self.header + r * row_h + 6
+            x = scale_w + S(4)
+            y = self.header + r * row_h + S(6)
             for k in range(count):
                 i = first + k
                 if has_mains and i == n - b.mains:
                     x += mains_gap
-                self.cols.append((i, pg.Rect(x + 2, y, w - 4, self.meter_h), pg.Rect(x + 1, y + self.meter_h + 4, w - 2, name_h), r))
+                self.cols.append((i, pg.Rect(x + S(2), y, w - S(4), self.meter_h), pg.Rect(x + 1, y + self.meter_h + S(4), w - 2, name_h), r))
                 x += w
         self.rows = rows
         self.row_h = row_h
@@ -527,7 +586,7 @@ class Screen:
         unlit = pg.Surface((w, h))
         lit.fill((8, 8, 8))
         unlit.fill((8, 8, 8))
-        seg, gap = 3, 1
+        seg, gap = self.S(3), self.S(1)
         y = h
         while y - seg >= 0:
             frac = (h - (y - seg / 2)) / h
@@ -618,12 +677,23 @@ class Screen:
             time_page = b.source == 2
             tape = (b.counter, b.bar_beat, b.deck, b.marker, b.reel) if now - b.time_at < 2.0 else None
             clock = b.clock
+            design = b.pages.get(2 if time_page else b.source)
+            if design:
+                data = dict(names=list(b.names), shown=shown, hold=hold, clip=clip, colours=colours, armed=armed,
+                            mains=mains, recording=recording, title=title, tape=tape, connected=self.link.connected(),
+                            now=now, markers=(list(b.markers), b.marker_now),
+                            scope=(list(b.scope), b.corr) if now - b.scope_at < 1.0 else ([], 0.0))
             if not b.show_mains and mains and not time_page:
                 cut = len(names) - mains        # (the master / main pair left off)
                 names, mains = names[:cut], 0
         c.fill((14, 14, 15))
-        self._header(title, recording, tape if clock and not time_page else None)
-        if time_page:
+        if design:
+            self.pages.draw(design, data)
+        else:
+            self._header(title, recording, tape if clock and not time_page else None)
+        if design:
+            pass
+        elif time_page:
             self._time_page(tape)
         elif not names:
             self._centre("WAITING FOR MELVILLE" if not self.link.connected() else "NOTHING TO METER")
@@ -641,9 +711,9 @@ class Screen:
                 hy = int(height_of(hold[i]) * rect.h)
                 if hy > 2:
                     seg_y = rect.bottom - hy
-                    c.blit(self.lit[key], (rect.x, seg_y), pg.Rect(0, rect.h - hy, rect.w, 3))
+                    c.blit(self.lit[key], (rect.x, seg_y), pg.Rect(0, rect.h - hy, rect.w, self.S(3)))
                 if now - clip[i] < CLIP_HOLD_S:
-                    pg.draw.rect(c, (255, 40, 30), (rect.x, rect.y - 5, rect.w, 3))
+                    pg.draw.rect(c, (255, 40, 30), (rect.x, rect.y - self.S(5), rect.w, self.S(3)))
                 self._name(names[i], name_rect, colours[i] if i < len(colours) else None,
                            armed[i] if i < len(armed) else False, recording, flash_on, i >= len(names) - mains)
         if not self.link.connected() and names:
@@ -675,7 +745,7 @@ class Screen:
         pg.draw.rect(c, (24, 24, 26), (0, 0, self.W, self.header))
         pg.draw.line(c, (60, 60, 64), (0, self.header - 1), (self.W, self.header - 1))
         t = self.font_title.render(title or "MELVILLE", True, (232, 228, 214))
-        c.blit(t, (14, (self.header - t.get_height()) // 2))
+        c.blit(t, (self.S(14), (self.header - t.get_height()) // 2))
         if tape:                      # the tape time in the middle of the top bar
             counter, bar_beat, deck, _, _ = tape
             word, col = self.DECK.get(deck, self.DECK[0])
@@ -687,7 +757,7 @@ class Screen:
         if recording:
             right, col = "REC   " + right, (255, 70, 50)
         r = self.font_title.render(right, True, col)
-        c.blit(r, (self.W - r.get_width() - 14, (self.header - r.get_height()) // 2))
+        c.blit(r, (self.W - r.get_width() - self.S(14), (self.header - r.get_height()) // 2))
 
     def _scales(self):
         pg, c = self.pg, self.canvas
@@ -698,8 +768,8 @@ class Screen:
             for db in MARKS:
                 y = rect.bottom - int(height_of(db) * rect.h)
                 t = self.font_scale.render(str(db), True, (150, 150, 150))
-                c.blit(t, (self.scale_w - t.get_width() - 4, y - t.get_height() // 2))
-                pg.draw.line(c, (70, 70, 70), (self.scale_w - 2, y), (self.scale_w + 2, y))
+                c.blit(t, (self.scale_w - t.get_width() - self.S(4), y - t.get_height() // 2))
+                pg.draw.line(c, (70, 70, 70), (self.scale_w - self.S(2), y), (self.scale_w + self.S(2), y), self.S(1))
 
     def _name(self, text, rect, colour, armed, recording, flash_on, main):
         pg, c = self.pg, self.canvas
@@ -736,30 +806,34 @@ class Screen:
         counter, bar_beat, deck, marker, reel = tape
         word, col = self.DECK.get(deck, self.DECK[0])
         top, bottom = self.header, self.H
-        portrait = self.W < self.H
-        big = self.font_counter if not portrait else self.font_mid
-        t = big.render(counter or "--:--:--.-", True, (255, 186, 64))       # (an amber counter)
-        while t.get_width() > self.W - 40 and big.get_height() > 40:
-            big = self.pg.font.Font(None, int(big.get_height() * 0.85))
-            t = big.render(counter or "--:--:--.-", True, (255, 186, 64))
+        # the counter as big as the screen takes (a squarer screen: taller), then the line under it
+        text = counter or "--:--:--.-"
+        size = max(self.S(300), int((bottom - top) * 0.62))
+        big = self._font(size)
+        while big.size(text)[0] > self.W - self.S(100) and size > 40:
+            size = int(size * 0.92)
+            big = self._font(size)
+        t = big.render(text, True, (255, 186, 64))       # (an amber counter)
+        mid = self._font(max(self.S(110), int(size * 0.37)))
         # a dark readout window behind it
-        win = pg.Rect(0, 0, t.get_width() + 60, t.get_height() + 10)
+        S = self.S
+        win = pg.Rect(0, 0, t.get_width() + S(60), t.get_height() + S(10))
         win.centerx = self.W // 2
-        win.y = top + (bottom - top - win.h - 110) // 2
-        pg.draw.rect(c, (6, 6, 6), win, border_radius=8)
-        pg.draw.rect(c, (54, 54, 58), win, 2, border_radius=8)
-        c.blit(t, (win.centerx - t.get_width() // 2, win.centery - t.get_height() // 2 + 6))
+        win.y = top + (bottom - top - win.h - S(22) - mid.get_height()) // 2
+        pg.draw.rect(c, (6, 6, 6), win, border_radius=S(8))
+        pg.draw.rect(c, (54, 54, 58), win, S(2), border_radius=S(8))
+        c.blit(t, (win.centerx - t.get_width() // 2, win.centery - t.get_height() // 2 + S(6)))
         # under it: the deck's state lamp, the bar and beat, the marker
-        y = win.bottom + 22
-        lamp = self.font_mid.render(word, True, col)
+        y = win.bottom + S(22)
+        lamp = mid.render(word, True, col)
         bits = [lamp]
         if bar_beat:
-            bits.append(self.font_mid.render("BAR " + bar_beat, True, (232, 228, 214)))
+            bits.append(mid.render("BAR " + bar_beat, True, (232, 228, 214)))
         if marker:
-            bits.append(self.font_mid.render(marker.upper(), True, (110, 200, 190)))
-        gap = 90
+            bits.append(mid.render(marker.upper(), True, (110, 200, 190)))
+        gap = S(90)
         total = sum(b.get_width() for b in bits) + gap * (len(bits) - 1)
-        scale = min(1.0, (self.W - 40) / max(1, total))
+        scale = min(1.0, (self.W - S(40)) / max(1, total))
         x = (self.W - total * scale) / 2
         for b in bits:
             if scale < 1.0:
@@ -767,7 +841,7 @@ class Screen:
             c.blit(b, (int(x), y))
             x += b.get_width() + gap * scale
         if deck == 2 and int(time.time() * 2) % 2 == 0:
-            pg.draw.circle(c, (255, 50, 36), (win.x - 30, win.centery), 14)
+            pg.draw.circle(c, (255, 50, 36), (win.x - S(30), win.centery), S(14))
 
     def _centre(self, text):
         t = self.font_big.render(text, True, (90, 90, 96))
@@ -776,10 +850,10 @@ class Screen:
     def _banner(self, text):
         pg, c = self.pg, self.canvas
         t = self.font_big.render(text, True, (16, 16, 16))
-        box = pg.Rect(0, 0, t.get_width() + 60, t.get_height() + 24)
+        box = pg.Rect(0, 0, t.get_width() + self.S(60), t.get_height() + self.S(24))
         box.center = (self.W // 2, self.H // 2)
         pg.draw.rect(c, (240, 196, 90), box)
-        c.blit(t, (box.x + 30, box.y + 12))
+        c.blit(t, (box.x + self.S(30), box.y + self.S(12)))
 
 
 # --------------------------------------------------------------------------------------------- the button

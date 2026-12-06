@@ -74,3 +74,12 @@ the KMS display driver on (reboot after). If KMS/DRM still won't start, the brid
 DRM card in turn and then draws straight onto the framebuffer (/dev/fb0) instead — slower, but
 it works. `journalctl -u meterbridge` says which it used.
 
+## Designing its pages
+
+TWAIN → the meter bridge key → **Design its pages...** lays out each bridge's own HAWTHORNE,
+WHITMAN and TIME pages: drag blocks (track meters, the master, a big VU, the top bar, the tape
+counter, bar.beat, the deck's state, a REC lamp, the marker, the markers list, a scope, the reel's
+name, your own labels) onto a picture of its screen, move and size them. They're placed in
+fractions of the screen, so a design fits any bridge from 1920 x 480 to 4K. A page with no design
+is the built-in one, which lays itself out to fit (more rows on a squarer screen).
+

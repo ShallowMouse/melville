@@ -1976,6 +1976,15 @@ public:
             auto tp = std::make_unique<melville::TwainPanel> (*hub);
             tp->phonesUrl = [this] { return phones != nullptr ? phones->getUrl() : juce::String(); };
             tp->oscStatus = [this] { return osc == nullptr ? juce::String() : osc->getStatus() + " (set up in INTERFACE)"; };
+            tp->meterBridges = [this]
+            {
+                std::vector<melville::BridgeDesigner::Bridge> v;
+                if (osc != nullptr)
+                    for (auto& d : osc->getSettings().devices)
+                        if (d.type == melville::typeMeters)
+                            v.push_back ({ d.serial.isNotEmpty() ? d.serial : d.host, d.name + "  (" + d.host + ")" });
+                return v;
+            };
             tw->content = std::move (tp);
             parts.push_back (std::move (tw));
         }
