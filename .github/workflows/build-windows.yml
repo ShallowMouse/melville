@@ -72,6 +72,24 @@ jobs:
           grep -q "SUCCESSFUL" verify.log || { echo "::error title=firmware::The signature doesn't match signing_key.h"; exit 1; }
           echo "HAWTHORNE firmware $version, signed"
 
+      - name: The meter bridge (its Raspberry Pi software, signed, and its installer)
+        env:
+          SIGNING_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
+        run: |
+          mkdir -p firmware meterbridge
+          if [ -z "$SIGNING_KEY" ]; then echo "::warning title=meter bridge::Not signed (no FIRMWARE_SIGNING_KEY secret)"; exit 0; fi
+          umask 077; printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/key.pem"; umask 022
+          python3 Hardware/METER-BRIDGE/make_release.py "$RUNNER_TEMP/key.pem" mbout
+          rm -f "$RUNNER_TEMP/key.pem"
+          cp mbout/METER\ BRIDGE-*.bin firmware/           # (MELVILLE carries it and puts it on paired bridges)
+          cp mbout/meterbridge.bin mbout/meterbridge-install.sh meterbridge/    # (the release: the one-line install)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meterbridge
+          path: meterbridge/
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
@@ -332,6 +350,9 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: MELVILLE-Mac, path: dist }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true            # (the meter bridge's installer and package, for installing a new one)
+        with: { name: meterbridge, path: dist }
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}

@@ -122,13 +122,16 @@ void AudioPool::run (int n, Fn f, void* c) noexcept
         for (int i = 0; i < n; ++i) f (c, i);
         return;
     }
+    // the ticket moves to the new job first: a worker still finishing the last one sees another job's
+    // number and stops, so it can't take an item of this one against the last one's ticket while
+    // fn / ctx / total change under it (that ran an item twice). The new job starts with the generation.
+    const auto job = generation.load (std::memory_order_relaxed) + 1;
+    ticket.store ((juce::uint64) job << 32, std::memory_order_seq_cst);
     fn = f;
     ctx = c;
     total.store (n, std::memory_order_relaxed);
     done.store (0, std::memory_order_relaxed);
-    const auto job = generation.load (std::memory_order_relaxed) + 1;
-    ticket.store ((juce::uint64) job << 32, std::memory_order_release);
-    generation.store (job, std::memory_order_release);
+    generation.store (job, std::memory_order_seq_cst);
     for (auto& w : workers) w->wake.signal();       // (any asleep)
 
     // the caller does its share, then waits for the rest

@@ -1,0 +1,83 @@
+#!/bin/bash
+# MELVILLE meter bridge: put it on a Raspberry Pi Zero 2 W running Raspberry Pi OS Lite (64-bit,
+# Bookworm or newer). Run on the Pi:
+#   curl -fsSL https://github.com/ShallowMouse/Melville-Releases/releases/latest/download/meterbridge-install.sh | sudo bash
+# Options (after "sudo bash -s --"):  --rotate 90|180|270   a screen that's mounted the other way
+#                                     --mode 1920x480       force the screen's mode (if it reports a wrong one)
+#                                     --package FILE        install from a downloaded meterbridge.bin
+set -euo pipefail
+
+RELEASES="https://github.com/ShallowMouse/Melville-Releases/releases/latest/download"
+ROTATE=0
+MODE=""
+PACKAGE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rotate) ROTATE="$2"; shift 2 ;;
+    --mode) MODE="$2"; shift 2 ;;
+    --package) PACKAGE="$2"; shift 2 ;;
+    *) echo "unknown option $1"; exit 1 ;;
+  esac
+done
+[ "$(id -u)" -eq 0 ] || { echo "Run it with sudo."; exit 1; }
+
+echo "== MELVILLE meter bridge: installing"
+apt-get update -qq
+apt-get install -y -qq python3 python3-pygame python3-gpiozero openssl curl >/dev/null
+
+mkdir -p /opt/meterbridge/releases /etc/meterbridge /var/lib/meterbridge
+base64 -d > /etc/meterbridge/signing_key.pem <<'KEY'
+@PUBKEY@
+KEY
+base64 -d > /opt/meterbridge/launch.py <<'LAUNCH'
+@LAUNCH@
+LAUNCH
+base64 -d > /etc/systemd/system/meterbridge.service <<'SERVICE'
+@SERVICE@
+SERVICE
+chmod 755 /opt/meterbridge/launch.py
+
+# the software itself: MELVILLE's signed package (MELVILLE keeps it up to date after this)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+if [ -n "$PACKAGE" ]; then cp "$PACKAGE" "$TMP/meterbridge.bin"; else curl -fsSL "$RELEASES/meterbridge.bin" -o "$TMP/meterbridge.bin"; fi
+python3 - "$TMP/meterbridge.bin" <<'PY'
+import os, struct, subprocess, sys, tarfile, io, json
+data = open(sys.argv[1], "rb").read()
+assert data[-4:] == b"MBSG", "not a meter bridge package"
+n = struct.unpack(">I", data[-8:-4])[0]
+payload, sig = data[:-(n + 8)], data[-(n + 8):-8]
+open("/tmp/mb.p", "wb").write(payload); open("/tmp/mb.s", "wb").write(sig)
+r = subprocess.run(["openssl", "dgst", "-sha256", "-verify", "/etc/meterbridge/signing_key.pem", "-signature", "/tmp/mb.s", "/tmp/mb.p"], capture_output=True, text=True)
+os.remove("/tmp/mb.p"); os.remove("/tmp/mb.s")
+assert "Verified OK" in r.stdout, "the package isn't signed by MELVILLE"
+t = tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz")
+v = t.extractfile("meterbridge/VERSION").read().decode().strip()
+for m in t.getmembers():
+    assert m.name.startswith("meterbridge/") and ".." not in m.name and not (m.issym() or m.islnk()), m.name
+dest = "/opt/meterbridge/releases/" + v
+os.makedirs(dest + ".new", exist_ok=True)
+t.extractall(dest + ".new")
+subprocess.run(["rm", "-rf", dest]); os.rename(dest + ".new/meterbridge", dest); subprocess.run(["rm", "-rf", dest + ".new"])
+if os.path.lexists("/opt/meterbridge/current"): os.remove("/opt/meterbridge/current")
+os.symlink(dest, "/opt/meterbridge/current")
+print("   meter bridge", v)
+PY
+
+# its options: which way up the screen is
+{
+  echo "METERBRIDGE_ROTATE=$ROTATE"
+} > /etc/meterbridge/options
+
+# the screen: no console on it, no blanking; and its mode if told
+CMDLINE=/boot/firmware/cmdline.txt; [ -f "$CMDLINE" ] || CMDLINE=/boot/cmdline.txt
+if [ -f "$CMDLINE" ]; then
+  sed -i 's/ consoleblank=[0-9]*//; s/ vt.global_cursor_default=[0-9]*//; s/ video=HDMI-A-1:[^ ]*//' "$CMDLINE"
+  sed -i '1 s/$/ consoleblank=0 vt.global_cursor_default=0/' "$CMDLINE"
+  [ -n "$MODE" ] && sed -i "1 s/\$/ video=HDMI-A-1:${MODE}@60/" "$CMDLINE"
+fi
+
+systemctl daemon-reload
+systemctl disable --now getty@tty1.service >/dev/null 2>&1 || true
+systemctl enable --now meterbridge.service
+echo "== Done. In MELVILLE: INTERFACE -> CONTROL SURFACE: it shows up as heard from; ADD METER BRIDGE, then PAIR."

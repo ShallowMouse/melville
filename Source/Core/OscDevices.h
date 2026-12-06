@@ -14,7 +14,7 @@ namespace melville
 {
 
 /** What a surface drives. */
-enum DeviceType { typeHawthorne = 0, typeTwain, typeEverything, numDeviceTypes };
+enum DeviceType { typeHawthorne = 0, typeTwain, typeEverything, typeMeters, numDeviceTypes };
 
 inline juce::String deviceTypeName (int t)
 {
@@ -22,6 +22,7 @@ inline juce::String deviceTypeName (int t)
     {
         case typeHawthorne: return "HAWTHORNE";
         case typeTwain:     return "TWAIN";
+        case typeMeters:    return "METER BRIDGE";
         default:            return "Everything";
     }
 }
@@ -32,6 +33,7 @@ inline juce::String deviceTypeWhat (int t)
     {
         case typeHawthorne: return "the deck: transport, markers, locates, varispeed";
         case typeTwain:     return "the control room: source, speakers, level, dim";
+        case typeMeters:    return "the meters: Hawthorne's tracks or WHITMAN's channels";
         default:            return "every page MELVILLE has";
     }
 }
@@ -41,6 +43,7 @@ inline bool typeWants (int type, const juce::String& address)
 {
     if (type == typeEverything || address.startsWith ("/melville/")) return true;
     if (type == typeTwain) return address.startsWith ("/twain/");
+    if (type == typeMeters) return address.startsWith ("/meters/");
     return address.startsWith ("/hawthorne/") || address.startsWith ("/transport/");
 }
 
@@ -49,6 +52,7 @@ inline int typeOf (const juce::String& address)
 {
     if (address.startsWith ("/twain/")) return typeTwain;
     if (address.startsWith ("/hawthorne/")) return typeHawthorne;
+    if (address.startsWith ("/meters/")) return typeMeters;
     return typeEverything;
 }
 
@@ -60,7 +64,11 @@ struct OscDevice
     int replyPort = 0;               // 0: the shared reply port
     juce::String serial;             // if it announced itself
     juce::String key;                // the key it gave when it was paired: what its firmware updates need
+    int shows = 0;                   // a meter bridge: 0 follows what you're doing, 1 Hawthorne, 2 WHITMAN
 };
+
+/** What a meter bridge shows: 0 follows (Hawthorne while anything's armed or recording, else WHITMAN). */
+inline juce::String meterShowsName (int s) { return s == 1 ? "Hawthorne's tracks" : s == 2 ? "WHITMAN's channels" : "Follows what you're doing"; }
 
 /** Is version a older than b? Dotted numbers, compared number by number ("3.1.10" is newer than
     "3.1.9"); a version with a suffix ("3.1.0-dev") is older than the same one without. */
@@ -205,6 +213,7 @@ struct OscSettings
             if (d.replyPort > 0) e->setAttribute ("replyPort", d.replyPort);
             if (d.serial.isNotEmpty()) e->setAttribute ("serial", d.serial);
             if (d.key.isNotEmpty()) e->setAttribute ("key", d.key);
+            if (d.type == typeMeters) e->setAttribute ("shows", d.shows);
         }
         return x;
     }
@@ -226,12 +235,13 @@ struct OscSettings
             d.replyPort = juce::jlimit (0, 65535, e->getIntAttribute ("replyPort", 0));
             d.serial = e->getStringAttribute ("serial").trim();
             d.key = e->getStringAttribute ("key").trim();
+            d.shows = juce::jlimit (0, 2, e->getIntAttribute ("shows", 0));
             if (d.host.isNotEmpty()) s.devices.push_back (d);
         }
         // (from before the device list: the addresses it answered become devices)
         if (s.devices.empty())
             for (auto& h : s.fixedHosts())
-                s.devices.push_back ({ typeEverything, h, h, 0, {}, {} });
+                s.devices.push_back ({ typeEverything, h, h, 0, {}, {}, 0 });
         return s;
     }
 };

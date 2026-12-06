@@ -1213,6 +1213,9 @@ private:
         w->getComboBoxComponent ("type")->setSelectedItemIndex (d.type, juce::dontSendNotification);
         w->addTextEditor ("name", d.name, "Name");
         w->addTextEditor ("host", d.host, "Address");
+        w->addComboBox ("shows", { melville::meterShowsName (0), melville::meterShowsName (1), melville::meterShowsName (2) },
+                        "A meter bridge shows");
+        w->getComboBoxComponent ("shows")->setSelectedItemIndex (d.shows, juce::dontSendNotification);
         w->addButton (isNew ? "Add" : "Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
         w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
         w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, row, isNew] (int r)
@@ -1223,6 +1226,7 @@ private:
                 nd.type = juce::jlimit (0, melville::OscControl::numDeviceTypes - 1, w->getComboBoxComponent ("type")->getSelectedItemIndex());
                 nd.name = w->getTextEditorContents ("name").trim();
                 nd.host = w->getTextEditorContents ("host").trim();
+                nd.shows = juce::jlimit (0, 2, w->getComboBoxComponent ("shows")->getSelectedItemIndex());
                 if (nd.host.isNotEmpty())
                     if (auto* o2 = melville::OscControl::instance())
                     {

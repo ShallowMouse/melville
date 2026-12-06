@@ -1,0 +1,20 @@
+[Unit]
+Description=MELVILLE meter bridge
+After=network-online.target systemd-user-sessions.service
+Wants=network-online.target
+Conflicts=getty@tty1.service
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/meterbridge/launch.py
+Restart=always
+RestartSec=1
+Environment=SDL_VIDEODRIVER=kmsdrm
+Environment=PYGAME_HIDE_SUPPORT_PROMPT=1
+EnvironmentFile=-/etc/meterbridge/options
+StandardInput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

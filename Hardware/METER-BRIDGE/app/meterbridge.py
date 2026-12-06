@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+"""MELVILLE's meter bridge: a Raspberry Pi Zero 2 W and a 1920 x 480 screen showing Hawthorne's track
+meters or WHITMAN's channel meters, as LED bargraphs.
+
+It finds MELVILLE by itself (a broadcast hello on UDP 8100 until MELVILLE answers on 9100), as the
+HAWTHORNE box does; MELVILLE then sends it, 30 times a second:
+  /meters/levels  i source (0 Hawthorne, 1 WHITMAN), i recording, b one byte a meter
+                  (0 silence, else 1 + (dBFS + 80) * 2.5)
+  /meters/layout  i source, i mains, s names (a line each), s armed, s colours, s title, i busy
+and pairing, settings and updates go as they do for HAWTHORNE (see MELVILLE's UI/OscControl.h).
+
+A push button between GPIO17 (pin 11) and GND (pin 9) is its PAIR button (any key on a keyboard, or
+a touch, does too); held 5 seconds it goes back to DHCP and finding MELVILLE by itself."""
+import json
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import net      # noqa: E402
+import osc      # noqa: E402
+import update   # noqa: E402
+
+VERSION = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")).read().strip()
+MELVILLE_PORT, OWN_PORT = 8100, 9100
+STATE_DIR = os.environ.get("METERBRIDGE_STATE", "/var/lib/meterbridge")
+NAME = "METER BRIDGE"
+
+
+# --------------------------------------------------------------------------------------------- state
+class State:
+    """What it keeps: its key, its network settings, the last MELVILLE, the screen on or off."""
+
+    def __init__(self):
+        self.path = os.path.join(STATE_DIR, "state.json")
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+        except OSError:
+            self.path = os.path.expanduser("~/.meterbridge.json")
+        d = {}
+        try:
+            d = json.load(open(self.path))
+        except (OSError, ValueError):
+            pass
+        self.key = d.get("key") or secrets.token_hex(16)
+        self.net = d.get("net", {"fixedIp": False, "ip": "", "mask": "255.255.255.0", "gateway": "", "dns": "",
+                                 "fixedMelville": False, "melvilleIp": ""})
+        self.melville_last = d.get("melvilleLast", "")
+        self.screen = d.get("screen", True)
+        self.trial = d.get("trial")          # a network change being tried: {"was": {...}, "since": t}
+        self.result = d.get("result", "")    # "kept" / "reverted", to tell MELVILLE when it's heard again
+        self.save()
+
+    def save(self):
+        try:
+            tmp = self.path + ".tmp"
+            json.dump({"key": self.key, "net": self.net, "melvilleLast": self.melville_last, "screen": self.screen,
+                       "trial": self.trial, "result": self.result}, open(tmp, "w"))
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------------------------- link
+class Link:
+    """Talking to MELVILLE (its own thread for listening)."""
+
+    def __init__(self, state, bridge):
+        self.state, self.bridge = state, bridge
+        self.serial = net.serial()
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        self.sock.bind(("", int(os.environ.get("METERBRIDGE_PORT", OWN_PORT))))
+        self.melville = state.net["melvilleIp"] if state.net.get("fixedMelville") else ""
+        self.last_heard = 0.0
+        self.pair_asked = 0.0
+        self.lock = threading.Lock()
+        threading.Thread(target=self._listen, daemon=True).start()
+        threading.Thread(target=self._keep_in_touch, daemon=True).start()
+
+    # (out)
+    def send(self, address, *args, to=None):
+        to = to or self.melville
+        if not to:
+            return
+        try:
+            self.sock.sendto(osc.encode(address, *args), (to, MELVILLE_PORT))
+        except OSError:
+            pass
+
+    def hello(self, to=None):
+        self.send("/melville/hello", "meters", NAME, self.serial, VERSION, to=to)
+
+    def connected(self):
+        return self.last_heard and time.time() - self.last_heard < 6.0
+
+    def _keep_in_touch(self):
+        while True:
+            if self.connected():
+                self.hello()
+                self.send("/melville/sync")
+            else:
+                # not hearing MELVILLE: call out to the whole network (and the last MELVILLE it knew)
+                if self.state.net.get("fixedMelville") and self.state.net.get("melvilleIp"):
+                    targets = [self.state.net["melvilleIp"]]
+                else:
+                    targets = net.broadcasts() + ["255.255.255.255"]
+                    if self.state.melville_last:
+                        targets.append(self.state.melville_last)
+                for t in dict.fromkeys(targets):
+                    self.hello(t)
+                    self.send("/melville/sync", to=t)
+            self._check_trial()
+            time.sleep(2.0 if not self.connected() else 3.0)
+
+    # (in)
+    def _listen(self):
+        while True:
+            try:
+                data, (host, _) = self.sock.recvfrom(65536)
+            except OSError:
+                time.sleep(0.2)
+                continue
+            fixed = self.state.net.get("fixedMelville") and self.state.net.get("melvilleIp")
+            if fixed and host != self.state.net["melvilleIp"]:
+                continue
+            for address, args in osc.decode(data):
+                if not (address.startswith("/meters/") or address.startswith("/melville/")):
+                    continue
+                first = not self.connected()
+                self.melville = host
+                self.last_heard = time.time()
+                if host != self.state.melville_last:
+                    self.state.melville_last = host
+                    self.state.save()
+                if first:
+                    self.hello()
+                    if self.state.result:
+                        self.send("/melville/settings/result", self.serial, self.state.result)
+                        self.state.result = ""
+                        self.state.save()
+                self._handle(address, args)
+
+    def _handle(self, a, args):
+        if a == "/meters/levels" and len(args) >= 3:
+            self.bridge.levels(args[0], args[1], args[2])
+        elif a == "/meters/layout" and len(args) >= 7:
+            self.bridge.layout(args[0], args[1], args[2], args[3], args[4], args[5], args[6])
+        elif a == "/melville/pair":
+            self.pair_asked = time.time()
+            self.bridge.asking = True
+        elif a == "/melville/settings/get":
+            self.settings_now()
+        elif a == "/melville/settings":
+            self.settings(args)
+
+    # pairing: MELVILLE asks; the PAIR button (or a key, or a touch) says yes
+    def pair_yes(self):
+        if not self.pair_asked or time.time() - self.pair_asked > 30:
+            return False
+        self.state.key = secrets.token_hex(16)      # a new key: any MELVILLE that had the old one can't update it now
+        self.state.save()
+        self.send("/melville/paired", self.serial, self.state.key)
+        self.pair_asked = 0
+        self.bridge.asking = False
+        self.bridge.flash("PAIRED WITH MELVILLE")
+        return True
+
+    def pair_tick(self):
+        if self.pair_asked and time.time() - self.pair_asked > 30:
+            self.send("/melville/pair/declined", self.serial)
+            self.pair_asked = 0
+            self.bridge.asking = False
+
+    # settings (MELVILLE's SETTINGS window for it)
+    def settings_now(self):
+        ip, mask, gw, dns = net.now()
+        n = self.state.net
+        self.send("/melville/settings/now", self.serial, "fixed" if n.get("fixedIp") else "dhcp", ip, mask, gw, dns,
+                  n.get("ip", ""), n.get("mask", ""), n.get("gateway", ""), n.get("dns", ""),
+                  "fixed" if n.get("fixedMelville") else "auto", n.get("melvilleIp", ""), self.melville,
+                  "on" if self.state.screen else "off", VERSION)
+
+    def refuse(self, why):
+        self.send("/melville/settings/refused", self.serial, why)
+
+    def settings(self, a):
+        a = [str(x) for x in a]
+        if len(a) < 9:
+            return self.refuse("MELVILLE sent too little")
+        import hmac
+        if not hmac.compare_digest(a[0], self.state.key):
+            return self.refuse("not paired with this MELVILLE: pair it again")
+        want = {"fixedIp": a[1] == "fixed", "ip": a[2].strip(), "mask": a[3].strip(), "gateway": a[4].strip(),
+                "dns": a[5].strip(), "fixedMelville": a[6] == "fixed", "melvilleIp": a[7].strip()}
+        if want["fixedIp"]:
+            if not net.valid_address(want["ip"]):
+                return self.refuse("the bridge's address isn't an address")
+            if not net.valid_mask(want["mask"]):
+                return self.refuse("the subnet mask isn't one")
+            if want["gateway"] and not net.valid_address(want["gateway"]):
+                return self.refuse("the gateway isn't an address")
+            if want["dns"] and not net.valid_address(want["dns"]):
+                return self.refuse("the DNS server isn't an address")
+        if want["fixedMelville"] and not net.valid_address(want["melvilleIp"]):
+            return self.refuse("MELVILLE's address isn't an address")
+        # the screen: straight away
+        self.state.screen = a[8] != "off"
+        self.state.save()
+        n = self.state.net
+        same = (want["fixedIp"] == n.get("fixedIp") and want["fixedMelville"] == n.get("fixedMelville")
+                and (not want["fixedIp"] or all(want[k] == n.get(k) for k in ("ip", "mask", "gateway", "dns")))
+                and (not want["fixedMelville"] or want["melvilleIp"] == n.get("melvilleIp")))
+        if same:
+            return self.send("/melville/settings/done", self.serial, "kept")
+        # the network: tried for 30 s, kept only if MELVILLE is heard with it
+        self.send("/melville/settings/done", self.serial, "trying")
+        self.state.trial = {"was": dict(n), "since": time.time()}
+        self.state.net = want
+        self.state.save()
+        self.bridge.flash("TRYING THE NEW NETWORK")
+        threading.Thread(target=self._apply_network, args=(want,), daemon=True).start()
+
+    def _apply_network(self, n):
+        if n["fixedMelville"]:
+            self.melville = n["melvilleIp"]
+        self.last_heard = 0
+        net.apply(n["fixedIp"], n["ip"], n["mask"], n["gateway"], n["dns"])
+
+    def _check_trial(self):
+        t = self.state.trial
+        if not t:
+            return
+        if self.connected() and time.time() - t["since"] > 3:
+            self.state.trial = None
+            self.send("/melville/settings/result", self.serial, "kept")
+            self.state.save()
+        elif time.time() - t["since"] > 30:
+            # couldn't reach MELVILLE with it: back to what it had
+            was = t["was"]
+            self.state.net = was
+            self.state.trial = None
+            self.state.result = "reverted"
+            self.state.save()
+            self.bridge.flash("NEW NETWORK DIDN'T WORK: BACK TO THE OLD ONE")
+            net.apply(was.get("fixedIp", False), was.get("ip", ""), was.get("mask", ""), was.get("gateway", ""), was.get("dns", ""))
+            self.melville = was["melvilleIp"] if was.get("fixedMelville") else ""
+
+    def network_reset(self):
+        """The PAIR button held 5 s: DHCP, and find MELVILLE by itself (pairing kept)."""
+        self.state.net = {"fixedIp": False, "ip": "", "mask": "255.255.255.0", "gateway": "", "dns": "",
+                          "fixedMelville": False, "melvilleIp": ""}
+        self.state.trial = None
+        self.state.save()
+        self.melville = ""
+        self.last_heard = 0
+        self.bridge.flash("NETWORK RESET: DHCP, FINDING MELVILLE")
+        threading.Thread(target=net.apply, args=(False,), daemon=True).start()
+
+
+# --------------------------------------------------------------------------------------------- meters
+# the scale: dBFS to height (0..1), more room at the top where it matters
+SCALE = [(-60.0, 0.0), (-50.0, 0.06), (-40.0, 0.14), (-30.0, 0.26), (-24.0, 0.35), (-18.0, 0.45),
+         (-12.0, 0.58), (-9.0, 0.66), (-6.0, 0.75), (-3.0, 0.86), (0.0, 0.96), (3.0, 1.0)]
+MARKS = [0, -3, -6, -9, -12, -18, -24, -30, -40, -50]
+AMBER_FROM, RED_FROM = -12.0, -3.0          # (0 VU is -18 dBFS: amber from +6 VU, red from 3 dB below full scale)
+FALL_DB_PER_S, HOLD_S, CLIP_HOLD_S = 26.0, 1.5, 2.0
+
+
+def height_of(db):
+    if db <= SCALE[0][0]:
+        return 0.0
+    for (d0, h0), (d1, h1) in zip(SCALE, SCALE[1:]):
+        if db <= d1:
+            return h0 + (h1 - h0) * (db - d0) / (d1 - d0)
+    return 1.0
+
+
+class Bridge:
+    """What the screen shows (written by the link's thread, read by the drawing)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.source, self.mains, self.busy, self.recording = -1, 0, False, False
+        self.names, self.armed, self.colours, self.title = [], [], [], ""
+        self.level = []                     # dBFS, newest from MELVILLE
+        self.shown, self.hold, self.hold_at, self.clip_at = [], [], [], []
+        self.levels_at = 0.0
+        self.layout_rev = 0
+        self.asking = False
+        self.message, self.message_at = "", 0.0
+
+    def layout(self, source, mains, names, armed, colours, title, busy):
+        names = [n for n in str(names).split("\n")] if names else []
+        with self.lock:
+            changed = source != self.source or names != self.names
+            self.source, self.mains, self.busy, self.title = source, int(mains), bool(busy), str(title)
+            self.names = names
+            self.armed = [c == "1" for c in str(armed)] + [False] * len(names)
+            cols = str(colours).split(",") if colours else []
+            self.colours = [(int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)) if len(c) == 6 else None for c in cols] + [None] * len(names)
+            if changed:
+                n = len(names)
+                self.level = [-120.0] * n
+                self.shown = [-120.0] * n
+                self.hold = [-120.0] * n
+                self.hold_at = [0.0] * n
+                self.clip_at = [0.0] * n
+                self.layout_rev += 1
+
+    def levels(self, source, recording, blob):
+        with self.lock:
+            if source != self.source:
+                return
+            self.recording = bool(recording)
+            now = time.time()
+            for i, code in enumerate(blob[:len(self.level)]):
+                db = -120.0 if code == 0 else (code - 1) / 2.5 - 80.0
+                self.level[i] = max(self.level[i], db)          # (the drawing takes it)
+            self.levels_at = now
+
+    def flash(self, text):
+        self.message, self.message_at = text, time.time()
+
+
+# --------------------------------------------------------------------------------------------- drawing
+class Screen:
+    def __init__(self, bridge, link, state):
+        import pygame
+        self.pg = pygame
+        self.bridge, self.link, self.state = bridge, link, state
+        pygame.display.init()
+        pygame.font.init()
+        pygame.mouse.set_visible(False)
+        info = pygame.display.Info()
+        w, h = info.current_w or 1920, info.current_h or 480
+        if os.environ.get("METERBRIDGE_WINDOW"):
+            w, h = 1920, 480
+            self.display = pygame.display.set_mode((w, h))
+        else:
+            self.display = pygame.display.set_mode((w, h), pygame.FULLSCREEN)
+        rot = int(os.environ.get("METERBRIDGE_ROTATE", "0") or 0)
+        if rot == 0 and h > w:
+            rot = 90                          # (a bar screen that says it's portrait: draw it on its side)
+        self.rotate = rot % 360
+        self.W, self.H = (h, w) if self.rotate in (90, 270) else (w, h)
+        self.canvas = pygame.Surface((self.W, self.H)) if self.rotate else self.display
+        self.font_title = pygame.font.Font(None, 30)
+        self.font_name = pygame.font.Font(None, 19)
+        self.font_scale = pygame.font.Font(None, 17)
+        self.font_small = pygame.font.Font(None, 15)
+        self.font_big = pygame.font.Font(None, 64)
+        self.rev = -1
+        self.cols = []
+        self.clock = pygame.time.Clock()
+        self.last = time.time()
+        self.born = self.last
+
+    # ---- layout: one row of meters, or two when there are many
+    def _layout(self):
+        pg = self.pg
+        b = self.bridge
+        n = len(b.names)
+        self.cols = []
+        self.header = 34
+        scale_w = 40
+        rows = 1 if n <= 40 else 2
+        per_row = (n + rows - 1) // rows if n else 0
+        row_h = (self.H - self.header) // rows
+        name_h = 22
+        self.meter_h = row_h - name_h - 14
+        mains_gap = 18
+        for r in range(rows):
+            first = r * per_row
+            count = min(per_row, n - first)
+            if count <= 0:
+                continue
+            has_mains = b.mains and first + count == n
+            usable = self.W - scale_w - 10 - (mains_gap if has_mains else 0)
+            w = max(8, usable // max(1, per_row))
+            x = scale_w + 4
+            y = self.header + r * row_h + 6
+            for k in range(count):
+                i = first + k
+                if has_mains and i == n - b.mains:
+                    x += mains_gap
+                self.cols.append((i, pg.Rect(x + 2, y, w - 4, self.meter_h), pg.Rect(x + 1, y + self.meter_h + 4, w - 2, name_h), r))
+                x += w
+        self.rows = rows
+        self.row_h = row_h
+        self.scale_w = scale_w
+        # each column's LEDs, lit and unlit (drawn once)
+        self.lit, self.unlit = {}, {}
+        for _, rect, _, _ in self.cols:
+            key = (rect.w, rect.h)
+            if key not in self.lit:
+                self.lit[key], self.unlit[key] = self._leds(rect.w, rect.h)
+
+    def _leds(self, w, h):
+        pg = self.pg
+        lit = pg.Surface((w, h))
+        unlit = pg.Surface((w, h))
+        lit.fill((8, 8, 8))
+        unlit.fill((8, 8, 8))
+        seg, gap = 3, 1
+        y = h
+        while y - seg >= 0:
+            frac = (h - (y - seg / 2)) / h
+            db = self._db_at(frac)
+            if db >= RED_FROM:
+                on, off = (255, 46, 36), (52, 12, 10)
+            elif db >= AMBER_FROM:
+                on, off = (255, 176, 32), (50, 34, 8)
+            else:
+                on, off = (60, 230, 80), (12, 40, 15)
+            lit.fill(on, (0, y - seg, w, seg))
+            unlit.fill(off, (0, y - seg, w, seg))
+            y -= seg + gap
+        return lit, unlit
+
+    @staticmethod
+    def _db_at(frac):
+        for (d0, h0), (d1, h1) in zip(SCALE, SCALE[1:]):
+            if frac <= h1:
+                return d0 + (d1 - d0) * (frac - h0) / max(1e-6, h1 - h0)
+        return SCALE[-1][0]
+
+    # ---- a frame
+    def frame(self):
+        pg = self.pg
+        for e in pg.event.get():
+            if e.type in (pg.KEYDOWN, pg.MOUSEBUTTONDOWN, pg.FINGERDOWN):
+                if e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE and os.environ.get("METERBRIDGE_WINDOW"):
+                    raise SystemExit
+                self.link.pair_yes()
+            elif e.type == pg.QUIT:
+                raise SystemExit
+        self.link.pair_tick()
+        now = time.time()
+        dt = min(0.1, now - self.last)
+        self.last = now
+        c = self.canvas
+        b = self.bridge
+        if not self.state.screen:
+            c.fill((0, 0, 0))
+            self._present()
+            self.clock.tick(10)
+            return
+        with b.lock:
+            if b.layout_rev != self.rev:
+                self.rev = b.layout_rev
+                self._layout()
+            # ballistics: up at once, down at 26 dB/s; the peak held 1.5 s; clip lamps 2 s
+            stale = now - b.levels_at > 1.0
+            for i in range(len(b.level)):
+                lv = -120.0 if stale else b.level[i]
+                b.level[i] = -120.0
+                b.shown[i] = lv if lv > b.shown[i] else max(lv, b.shown[i] - FALL_DB_PER_S * dt)
+                if lv >= b.hold[i]:
+                    b.hold[i], b.hold_at[i] = lv, now
+                elif now - b.hold_at[i] > HOLD_S:
+                    b.hold[i] = max(lv, b.hold[i] - 2.0 * FALL_DB_PER_S * dt)
+                if lv >= -0.1:
+                    b.clip_at[i] = now
+            shown, hold, clip = list(b.shown), list(b.hold), list(b.clip_at)
+            names, armed, colours = list(b.names), list(b.armed), list(b.colours)
+            title, recording, busy, mains = b.title, b.recording, b.busy, b.mains
+        c.fill((14, 14, 15))
+        self._header(title, recording)
+        if not names:
+            self._centre("WAITING FOR MELVILLE" if not self.link.connected() else "NOTHING TO METER")
+        else:
+            self._scales()
+            flash_on = int(now * 3) % 2 == 0
+            for i, rect, name_rect, _ in self.cols:
+                key = (rect.w, rect.h)
+                c.blit(self.unlit[key], rect)
+                hgt = int(height_of(shown[i]) * rect.h)
+                if hgt > 0:
+                    c.blit(self.lit[key], (rect.x, rect.bottom - hgt), pg.Rect(0, rect.h - hgt, rect.w, hgt))
+                hy = int(height_of(hold[i]) * rect.h)
+                if hy > 2:
+                    seg_y = rect.bottom - hy
+                    c.blit(self.lit[key], (rect.x, seg_y), pg.Rect(0, rect.h - hy, rect.w, 3))
+                if now - clip[i] < CLIP_HOLD_S:
+                    pg.draw.rect(c, (255, 40, 30), (rect.x, rect.y - 5, rect.w, 3))
+                self._name(names[i], name_rect, colours[i] if i < len(colours) else None,
+                           armed[i] if i < len(armed) else False, recording, flash_on, i >= len(names) - mains)
+        if not self.link.connected() and names:
+            self._banner("LOST MELVILLE: LOOKING")
+        if b.asking:
+            self._banner("PAIR WITH MELVILLE?   PRESS PAIR")
+        elif now - b.message_at < 4.0 and b.message:
+            self._banner(b.message)
+        self._present()
+        shot = os.environ.get("METERBRIDGE_SHOT")      # (trying it out: a picture after a while, then quit)
+        if shot and now - self.born > float(os.environ.get("METERBRIDGE_SHOT_AFTER", "8")):
+            pg.image.save(self.canvas, shot)
+            raise SystemExit
+        self.clock.tick(int(os.environ.get("METERBRIDGE_FPS", "40")))
+
+    def _present(self):
+        if self.rotate:
+            self.display.blit(self.pg.transform.rotate(self.canvas, -self.rotate), (0, 0))
+        self.pg.display.flip()
+
+    def _header(self, title, recording):
+        pg, c = self.pg, self.canvas
+        pg.draw.rect(c, (24, 24, 26), (0, 0, self.W, self.header))
+        pg.draw.line(c, (60, 60, 64), (0, self.header - 1), (self.W, self.header - 1))
+        t = self.font_title.render(title or "MELVILLE", True, (232, 228, 214))
+        c.blit(t, (14, (self.header - t.get_height()) // 2))
+        right = "MELVILLE" if self.link.connected() else "LOOKING FOR MELVILLE"
+        col = (110, 200, 190) if self.link.connected() else (200, 120, 60)
+        if recording:
+            right, col = "REC   " + right, (255, 70, 50)
+        r = self.font_title.render(right, True, col)
+        c.blit(r, (self.W - r.get_width() - 14, (self.header - r.get_height()) // 2))
+
+    def _scales(self):
+        pg, c = self.pg, self.canvas
+        rows = {}
+        for _, rect, _, r in self.cols:
+            rows.setdefault(r, rect)
+        for r, rect in rows.items():
+            for db in MARKS:
+                y = rect.bottom - int(height_of(db) * rect.h)
+                t = self.font_scale.render(str(db), True, (150, 150, 150))
+                c.blit(t, (self.scale_w - t.get_width() - 4, y - t.get_height() // 2))
+                pg.draw.line(c, (70, 70, 70), (self.scale_w - 2, y), (self.scale_w + 2, y))
+
+    def _name(self, text, rect, colour, armed, recording, flash_on, main):
+        pg, c = self.pg, self.canvas
+        bg = colour if colour else ((48, 48, 52) if not main else (70, 66, 54))
+        if armed and (flash_on or not recording):
+            bg = (200, 30, 24)
+        pg.draw.rect(c, bg, rect)
+        lum = 0.3 * bg[0] + 0.59 * bg[1] + 0.11 * bg[2]
+        ink = (16, 16, 16) if lum > 140 else (236, 236, 230)
+        label = text.upper()
+        font = self.font_name
+        if font.size(label)[0] > rect.w - 2:
+            # too narrow for the name: an unnamed track is just its number; the main pair, L and R
+            words = label.split()
+            if len(words) == 2 and words[0] in ("TRACK", "CH", "CHANNEL") and words[1].isdigit():
+                label = words[1]
+            elif len(words) == 2 and words[0] in ("MASTER", "MAIN", "MIX") and words[1] in ("L", "R"):
+                label = words[1]
+        t = font.render(label, True, ink)
+        if t.get_width() > rect.w - 2:
+            font = self.font_small          # (a long name: smaller first, then shortened)
+            t = font.render(label, True, ink)
+        while t.get_width() > rect.w - 2 and len(label) > 1:
+            label = label[:-1]
+            t = font.render(label, True, ink)
+        c.blit(t, (rect.centerx - t.get_width() // 2, rect.centery - t.get_height() // 2))
+
+    def _centre(self, text):
+        t = self.font_big.render(text, True, (90, 90, 96))
+        self.canvas.blit(t, ((self.W - t.get_width()) // 2, (self.H - t.get_height()) // 2))
+
+    def _banner(self, text):
+        pg, c = self.pg, self.canvas
+        t = self.font_big.render(text, True, (16, 16, 16))
+        box = pg.Rect(0, 0, t.get_width() + 60, t.get_height() + 24)
+        box.center = (self.W // 2, self.H // 2)
+        pg.draw.rect(c, (240, 196, 90), box)
+        c.blit(t, (box.x + 30, box.y + 12))
+
+
+# --------------------------------------------------------------------------------------------- the button
+def start_button(link):
+    """The PAIR button on GPIO17: pressed, pair; held 5 s, network reset."""
+    try:
+        from gpiozero import Button
+    except ImportError:
+        return None
+    try:
+        b = Button(int(os.environ.get("METERBRIDGE_BUTTON", "17")), pull_up=True, hold_time=5.0)
+    except Exception:
+        return None
+    b.when_pressed = lambda: link.pair_yes()
+    b.when_held = lambda: link.network_reset()
+    return b
+
+
+def main():
+    state = State()
+    bridge = Bridge()
+    link = Link(state, bridge)
+    button = start_button(link)  # noqa: F841 (kept alive)
+
+    def restart(version):
+        bridge.flash("UPDATED TO " + version + ": RESTARTING")
+        time.sleep(1.0)
+        os._exit(0)          # (systemd starts it again, on the new one)
+
+    update.Server(lambda: state.key, restart, lambda f: bridge.flash("UPDATING: %d %%" % int(f * 100)),
+                  port=int(os.environ.get("METERBRIDGE_HTTP", "80")))
+    screen = Screen(bridge, link, state)
+    # (the launcher's trial: running happily for a minute means this version is good)
+    started = time.time()
+    while True:
+        screen.frame()
+        if started and time.time() - started > 60:
+            started = 0
+            try:
+                os.remove(os.path.join(STATE_DIR, "trial.json"))
+            except OSError:
+                pass
+
+
+if __name__ == "__main__":
+    main()

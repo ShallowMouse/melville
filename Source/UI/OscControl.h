@@ -129,12 +129,14 @@ public:
         for (auto& d : settings.devices) surfaceFor (d.host, d.type, d.replyPort);
         startThread();
         startTimerHz (15);
+        meterTimer.startTimerHz (30);
         return true;
     }
 
     void stop()
     {
         stopTimer();
+        meterTimer.stopTimer();
         if (socket != nullptr) socket->shutdown();
         stopThread (1000);
         socket.reset();
@@ -213,7 +215,9 @@ public:
         if (it == pairing.end()) return {};
         switch (it->second.state)
         {
-            case pairAsking:   return "pairing: press PLAY on the box";
+            case pairAsking:   { const auto* d = deviceAt (host);
+                                 return d != nullptr && d->type == typeMeters ? "pairing: press PAIR on the meter bridge"
+                                                                              : "pairing: press PLAY on the box"; }
             case pairDone:     return "paired";
             case pairDeclined: return "not paired: it was turned down on the box";
             case pairNoAnswer: return "not paired: no answer from the box";
@@ -505,7 +509,8 @@ private:
                     if (! m.strings.isEmpty())
                     {
                         const auto t = m.strings[0].trim().toLowerCase();
-                        c.type = t.startsWith ("haw") ? typeHawthorne : t.startsWith ("tw") ? typeTwain : typeEverything;
+                        c.type = t.startsWith ("haw") ? typeHawthorne : t.startsWith ("tw") ? typeTwain
+                               : t.startsWith ("met") ? typeMeters : typeEverything;
                         c.announced = true;
                     }
                     if (m.strings.size() > 1) c.name = m.strings[1].trim();
@@ -639,7 +644,70 @@ private:
         int type = typeEverything;
         juce::uint32 lastHeard = 0;                  // 0: listed, not heard from yet
         std::map<juce::String, juce::String> sent;
+        int meterSource = -1, meterRev = -1;         // a meter bridge: what it was last told it shows
+        juce::uint32 meterLayoutSent = 0;
     };
+
+    //==========================================================================
+    // the meter bridge: 30 times a second, the levels of what it shows (Hawthorne's tracks, or
+    // WHITMAN's channels), and what they are when that changes (and every 2 s, for one just woken).
+    //   /meters/levels  i source (0 Hawthorne, 1 WHITMAN), i recording, b one byte a meter:
+    //                   0 silence, else 1 + (dBFS + 80) * 2.5  (-80 .. +21.6 dBFS, 0.4 dB steps)
+    //   /meters/layout  i source, i mains (the last ones: master / main L R), s names (one a line),
+    //                   s armed ("1"/"0" each), s colours ("rrggbb" or "" each, by commas), s title, i busy
+    struct MeterTimer : juce::Timer
+    {
+        explicit MeterTimer (OscControl& o) : owner (o) {}
+        void timerCallback() override { owner.sendMeters(); }
+        OscControl& owner;
+    };
+    MeterTimer meterTimer { *this };
+
+    static juce::uint8 meterCode (float peak) noexcept
+    {
+        if (! (peak > 1.0e-4f)) return 0;
+        const float db = juce::Decibels::gainToDecibels (peak);
+        return (juce::uint8) juce::jlimit (1, 255, 1 + juce::roundToInt ((db + 80.0f) * 2.5f));
+    }
+
+    void sendMeters()
+    {
+        bool any = false;
+        for (auto& [host, sf] : surfaces) any = any || (sf.type == typeMeters && sf.connected);
+        if (! any) return;
+        // each part's levels, taken once for every bridge
+        std::array<bridge::Layout, bridge::numSources> lay;
+        std::array<juce::MemoryBlock, bridge::numSources> levels;
+        for (int s = 0; s < bridge::numSources; ++s)
+        {
+            lay[(size_t) s] = bridge::layoutOf (s);
+            const int n = juce::jmin ((int) bridge::maxChannels, lay[(size_t) s].names.size());
+            levels[(size_t) s].setSize ((size_t) n);
+            for (int c = 0; c < n; ++c) static_cast<juce::uint8*> (levels[(size_t) s].getData())[c] = meterCode (bridge::take (s, c));
+        }
+        // following: Hawthorne while anything's armed or it's recording (or WHITMAN has nothing), else WHITMAN
+        const int follow = lay[bridge::hawthorne].busy || lay[bridge::whitman].names.isEmpty() ? (int) bridge::hawthorne : (int) bridge::whitman;
+        const int recording = melville::transport().recording.load() ? 1 : 0;
+        const auto now = juce::Time::getMillisecondCounter();
+        for (auto& [host, sf] : surfaces)
+        {
+            if (sf.type != typeMeters || ! sf.connected) continue;
+            const auto* d = deviceAt (host);
+            const int shows = d != nullptr ? d->shows : 0;
+            const int src = shows == 1 ? (int) bridge::hawthorne : shows == 2 ? (int) bridge::whitman : follow;
+            const auto& l = lay[(size_t) src];
+            if (sf.meterSource != src || sf.meterRev != l.rev || now - sf.meterLayoutSent > 2000u)
+            {
+                sf.meterSource = src;
+                sf.meterRev = l.rev;
+                sf.meterLayoutSent = now;
+                sf.sender->send ("/meters/layout", juce::OSCArgument (src), juce::OSCArgument (l.mains),
+                                 juce::OSCArgument (l.names.joinIntoString ("\n")), juce::OSCArgument (l.armed),
+                                 juce::OSCArgument (l.colours), juce::OSCArgument (l.title), juce::OSCArgument (l.busy ? 1 : 0));
+            }
+            sf.sender->send ("/meters/levels", juce::OSCArgument (src), juce::OSCArgument (recording), juce::OSCArgument (levels[(size_t) src]));
+        }
+    }
 
     Surface& surfaceFor (const juce::String& host, int type, int replyPort)
     {

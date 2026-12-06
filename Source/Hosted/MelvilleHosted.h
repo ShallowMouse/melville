@@ -205,6 +205,25 @@ namespace melville
         FULLER STEPS jack: pad k on channel k, with the pad's MIDI note, `offset` samples into its
         block (audio thread; the patch bay lets the note go a step later). */
     void postNote (int channel, int note, float velocity, int offset) noexcept;
+    /** The meter bridge (the hardware: Core/OscDevices.h): Hawthorne and WHITMAN say what their meters
+        read and what they're called, and MELVILLE sends whichever is wanted to the bridge. */
+    namespace bridge
+    {
+        enum { hawthorne = 0, whitman = 1, numSources = 2, maxChannels = 128 };
+        /** A meter's peak since the last call (raised, never lowered: MELVILLE takes it). Any thread. */
+        void level (int source, int channel, float peak) noexcept;
+        /** What the meters are: their names (the last `mains` are the main or master pair, shown apart),
+            which are armed ("1" or "0" each), their colours ("rrggbb" or "" each, comma-separated), a title,
+            and whether the part is busy (Hawthorne: armed or recording - the bridge shows it then).
+            Message thread; cheap to call when nothing has changed. */
+        void layout (int source, const juce::StringArray& names, int mains, const juce::String& armed,
+                     const juce::String& colours, const juce::String& title, bool busy);
+        /** MELVILLE: the peak since it last asked, and the layout (rev changes with it). */
+        float take (int source, int channel) noexcept;
+        struct Layout { juce::StringArray names; int mains = 0; juce::String armed, colours, title; bool busy = false; int rev = 0; };
+        Layout layoutOf (int source);
+    }
+
     /** FULLER: its kit has overhead and room mics (an acoustic kit) or not (a drum machine): the patchbay shows those jacks or not. */
     void setDrumMics (bool) noexcept;
     /** How late (samples) this part's input channel hears what's cabled into it (a block, when that

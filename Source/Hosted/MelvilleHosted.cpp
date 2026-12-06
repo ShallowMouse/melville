@@ -160,6 +160,45 @@ Transport& transport() noexcept
     return t;
 }
 
+namespace bridge
+{
+    static std::array<std::array<std::atomic<float>, maxChannels>, numSources> peaks {};
+    static std::array<Layout, numSources> layouts;
+    static juce::CriticalSection layoutLock;
+
+    void level (int source, int channel, float peak) noexcept
+    {
+        if (! juce::isPositiveAndBelow (source, (int) numSources) || ! juce::isPositiveAndBelow (channel, (int) maxChannels)) return;
+        auto& p = peaks[(size_t) source][(size_t) channel];
+        float was = p.load (std::memory_order_relaxed);
+        while (peak > was && ! p.compare_exchange_weak (was, peak, std::memory_order_relaxed)) {}
+    }
+
+    float take (int source, int channel) noexcept
+    {
+        if (! juce::isPositiveAndBelow (source, (int) numSources) || ! juce::isPositiveAndBelow (channel, (int) maxChannels)) return 0.0f;
+        return peaks[(size_t) source][(size_t) channel].exchange (0.0f, std::memory_order_relaxed);
+    }
+
+    void layout (int source, const juce::StringArray& names, int mains, const juce::String& armed,
+                 const juce::String& colours, const juce::String& title, bool busy)
+    {
+        if (! juce::isPositiveAndBelow (source, (int) numSources)) return;
+        const juce::ScopedLock sl (layoutLock);
+        auto& l = layouts[(size_t) source];
+        if (l.names == names && l.mains == mains && l.armed == armed && l.colours == colours && l.title == title && l.busy == busy) return;
+        l.names = names; l.mains = mains; l.armed = armed; l.colours = colours; l.title = title; l.busy = busy;
+        ++l.rev;
+    }
+
+    Layout layoutOf (int source)
+    {
+        if (! juce::isPositiveAndBelow (source, (int) numSources)) return {};
+        const juce::ScopedLock sl (layoutLock);
+        return layouts[(size_t) source];
+    }
+}
+
 static std::atomic<bool> fullerMics { true };
 void setDrumMics (bool on) noexcept { fullerMics = on; }
 int inputLateness (const char* partId, int deviceChannel)
