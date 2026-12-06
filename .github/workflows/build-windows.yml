@@ -124,11 +124,25 @@ jobs:
         uses: actions/checkout@v4
         with: { repository: ShallowMouse/PEQUOD-HOST, ref: "${{ env.PARTS_BRANCH }}", path: parts/pequod-host }
 
+      # the finished engine library, kept by what it's built from: an engine that hasn't changed
+      # (most builds) isn't built again. (Cargo's own cache can't help: a fresh checkout gives every
+      # source a new time, so cargo rebuilds the engine and its generated crates anyway.)
+      - name: The PEQUOD engine, if it's been built before
+        id: engine
+        uses: actions/cache@v4
+        with:
+          path: |
+            parts/pequod-host/engine/target/x86_64-pc-windows-msvc/release/*.lib
+            parts/pequod-host/engine/target/x86_64-pc-windows-msvc/release/*.libs
+          key: pequod-engine-win-v1-${{ hashFiles('parts/pequod-host/engine/**', '!parts/pequod-host/engine/target/**') }}
+
       - uses: Swatinem/rust-cache@v2
+        if: steps.engine.outputs.cache-hit != 'true'
         with:
           workspaces: parts/pequod-host/engine
 
       - name: Build the PEQUOD engine
+        if: steps.engine.outputs.cache-hit != 'true'
         shell: pwsh
         env:
           RUSTFLAGS: -C target-feature=+crt-static
