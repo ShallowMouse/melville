@@ -41,8 +41,9 @@ As with the HAWTHORNE box: it takes its address from the router and calls out to
 until MELVILLE answers (MELVILLE listens on UDP 8100 and answers on 9100 — the defaults).
 
 1. MELVILLE → INTERFACE → CONTROL SURFACE: *Heard from …: METER BRIDGE* → **ADD METER BRIDGE**.
-2. **PAIR**: the screen asks *PAIR WITH MELVILLE?* — press the **PAIR** button (or a key on a
-   USB keyboard). It makes a new key and gives it to MELVILLE.
+2. **PAIR**: the screen asks *PAIR WITH MELVILLE?* — press the **PAIR** button, or ENTER on a USB
+   keyboard, or run `sudo meterbridge-pair` on the Pi, within 30 seconds. It makes a new key and
+   gives it to MELVILLE.
 3. **SETTINGS** (once paired): a fixed address instead of the router's, or MELVILLE at a fixed
    address (for another VLAN, where a call-out can't reach), and the screen on or off. A network
    change is tried for 30 s: if it can't reach MELVILLE with it, it goes back.

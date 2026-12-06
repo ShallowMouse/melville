@@ -24,6 +24,7 @@ done
 echo "== MELVILLE meter bridge: installing"
 apt-get update -qq
 apt-get install -y -qq python3 python3-pygame python3-gpiozero openssl curl >/dev/null
+apt-get install -y -qq python3-lgpio >/dev/null 2>&1 || true     # (gpiozero's way to the pins on newer images)
 # the screen through KMS/DRM wants Mesa's EGL and GBM (Lite leaves them out)
 apt-get install -y -qq libegl1 libgles2 libgbm1 libegl-mesa0 libgl1-mesa-dri >/dev/null 2>&1 || true
 
@@ -86,6 +87,10 @@ if [ -f "$CMDLINE" ]; then
   sed -i '1 s/$/ consoleblank=0 vt.global_cursor_default=0/' "$CMDLINE"
   [ -n "$MODE" ] && sed -i "1 s/\$/ video=HDMI-A-1:${MODE}@60/" "$CMDLINE"
 fi
+
+# PAIR from a shell on the Pi (for when there's no button): sudo meterbridge-pair
+printf '#!/bin/sh\n# say yes to MELVILLE asking to pair (as the PAIR button does)\ntouch /run/meterbridge-pair\n' > /usr/local/bin/meterbridge-pair
+chmod 755 /usr/local/bin/meterbridge-pair
 
 systemctl daemon-reload
 systemctl disable --now getty@tty1.service >/dev/null 2>&1 || true

@@ -32,6 +32,7 @@ VERSION = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION
 MELVILLE_PORT, OWN_PORT = 8100, 9100
 STATE_DIR = os.environ.get("METERBRIDGE_STATE", "/var/lib/meterbridge")
 NAME = "METER BRIDGE"
+PAIR_FILE = os.environ.get("METERBRIDGE_PAIR_FILE", "/run/meterbridge-pair")   # ("sudo meterbridge-pair": PAIR from a shell)
 
 
 # --------------------------------------------------------------------------------------------- state
@@ -560,6 +561,13 @@ class Screen:
             elif e.type == pg.QUIT:
                 raise SystemExit
         self.link.pair_tick()
+        if os.path.exists(PAIR_FILE):                  # (PAIR from a shell on the Pi: root only, so as good as the button)
+            try:
+                os.remove(PAIR_FILE)
+            except OSError:
+                pass
+            if not self.link.pair_yes():
+                self.bridge.flash("NOTHING TO PAIR: PAIR IN MELVILLE FIRST")
         if self.bridge.config_rev != self.config_rev:
             with self.bridge.lock:
                 self.config_rev = self.bridge.config_rev
@@ -779,15 +787,36 @@ def start_button(link):
     """The PAIR button on GPIO17: pressed, pair; held 5 s, network reset."""
     try:
         from gpiozero import Button
-    except ImportError:
+    except ImportError as e:
+        print("meter bridge: no PAIR button (gpiozero: %s)" % e, flush=True)
         return None
     try:
         b = Button(int(os.environ.get("METERBRIDGE_BUTTON", "17")), pull_up=True, hold_time=5.0)
-    except Exception:
+    except Exception as e:
+        print("meter bridge: no PAIR button on GPIO%s (%s)" % (os.environ.get("METERBRIDGE_BUTTON", "17"), e), flush=True)
         return None
+    print("meter bridge: PAIR button on GPIO%s" % os.environ.get("METERBRIDGE_BUTTON", "17"), flush=True)
     b.when_pressed = lambda: link.pair_yes()
     b.when_held = lambda: link.network_reset()
     return b
+
+
+def start_keyboard(link):
+    """A keyboard on the Pi (its tty1), or the terminal it was started from: ENTER says yes to PAIR
+    (the framebuffer gets no keys through SDL)."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return
+
+    def listen():
+        while True:
+            try:
+                line = sys.stdin.readline()
+            except (OSError, ValueError):
+                return
+            if line == "":
+                return
+            link.pair_yes()
+    threading.Thread(target=listen, daemon=True).start()
 
 
 def main():
@@ -795,6 +824,7 @@ def main():
     bridge = Bridge()
     link = Link(state, bridge)
     button = start_button(link)  # noqa: F841 (kept alive)
+    start_keyboard(link)
 
     def restart(version):
         bridge.flash("UPDATED TO " + version + ": RESTARTING")
