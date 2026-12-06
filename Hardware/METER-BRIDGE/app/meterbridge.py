@@ -436,7 +436,15 @@ class Screen:
         framebuffer (/dev/fb0) instead."""
         pg = self.pg
         why = []
-        if os.environ.get("SDL_VIDEODRIVER", "kmsdrm") == "kmsdrm":
+        # the framebuffer first: KMS/DRM through SDL can open happily and still show nothing (a
+        # Zero 2 W on Trixie did); METERBRIDGE_DRIVER=kms in the options tries KMS/DRM first
+        fb_path = os.environ.get("METERBRIDGE_FB", "/dev/fb0")
+        if os.environ.get("METERBRIDGE_DRIVER", "fb") != "kms" and os.path.exists(fb_path):
+            try:
+                return self._framebuffer("the framebuffer, as usual")
+            except (OSError, RuntimeError, ValueError) as e:
+                why.append("%s: %s" % (fb_path, e))
+        if os.environ.get("SDL_VIDEODRIVER", "kmsdrm") in ("kmsdrm", "fbdev"):
             cards = sorted(int(n[4:]) for n in os.listdir("/dev/dri") if n.startswith("card") and n[4:].isdigit()) \
                 if os.path.isdir("/dev/dri") else []
             for index in (cards or [0]):
@@ -450,8 +458,12 @@ class Screen:
                 except pg.error as e:
                     why.append("card%d: %s" % (index, e))
                     pg.display.quit()
-        fb = Framebuffer()                     # (raises if there's no framebuffer either)
-        print("meter bridge: KMS/DRM didn't start (%s); drawing on %s" % ("; ".join(why) or "not tried", fb.path), flush=True)
+        return self._framebuffer("KMS/DRM didn't start (%s)" % ("; ".join(why) or "not tried"))
+
+    def _framebuffer(self, why):
+        pg = self.pg
+        fb = Framebuffer()                     # (raises if there's no framebuffer)
+        print("meter bridge: drawing on %s, %dx%d %d-bit (%s)" % (fb.path, fb.w, fb.h, fb.bpp, why), flush=True)
         os.environ["SDL_VIDEODRIVER"] = "dummy"          # (events and fonts still want a display)
         pg.display.init()
         self.fb = fb
@@ -460,8 +472,8 @@ class Screen:
     def _set_rotation(self, twain):
         """TWAIN's rotation (or, until MELVILLE says, the options file's); a portrait screen on its side."""
         rot = twain if twain is not None else self.env_rotate
-        if twain is None and rot == 0 and self.dh > self.dw:
-            rot = 90                          # (a bar screen that says it's portrait: draw it on its side)
+        if self.dh > self.dw:
+            rot += 90                         # (a bar screen that says it's portrait, as most do: on its side first)
         self.rotate = rot % 360
         self.W, self.H = (self.dh, self.dw) if self.rotate in (90, 270) else (self.dw, self.dh)
         self.canvas = self.pg.Surface((self.W, self.H)) if self.rotate else self.display

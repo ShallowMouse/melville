@@ -59,7 +59,7 @@ for m in t.getmembers():
     assert m.name.startswith("meterbridge/") and ".." not in m.name and not (m.issym() or m.islnk()), m.name
 dest = "/opt/meterbridge/releases/" + v
 os.makedirs(dest + ".new", exist_ok=True)
-t.extractall(dest + ".new")
+t.extractall(dest + ".new", filter="data") if hasattr(tarfile, "data_filter") else t.extractall(dest + ".new")
 subprocess.run(["rm", "-rf", dest]); os.rename(dest + ".new/meterbridge", dest); subprocess.run(["rm", "-rf", dest + ".new"])
 if os.path.lexists("/opt/meterbridge/current"): os.remove("/opt/meterbridge/current")
 os.symlink(dest, "/opt/meterbridge/current")

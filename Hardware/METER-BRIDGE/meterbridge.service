@@ -8,11 +8,12 @@ Conflicts=getty@tty1.service
 ExecStart=/usr/bin/python3 /opt/meterbridge/launch.py
 Restart=always
 RestartSec=1
-Environment=SDL_VIDEODRIVER=kmsdrm
 Environment=PYGAME_HIDE_SUPPORT_PROMPT=1
 EnvironmentFile=-/etc/meterbridge/options
 StandardInput=tty
 TTYPath=/dev/tty1
+StandardOutput=journal
+StandardError=journal
 TTYReset=yes
 TTYVHangup=yes
 
