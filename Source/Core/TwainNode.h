@@ -31,6 +31,7 @@ public:
         or recording, else WHITMAN's channels), or Hawthorne, or WHITMAN. */
     enum MeterShows { meterFollow = 0, meterHawthorne, meterWhitman, meterTime, numMeterShows };
     std::atomic<int> meterShows { meterFollow };
+    std::atomic<bool> cueFolded { false };        // TWAIN's window: the CUE / HEADPHONES side folded away
     static const char* meterShowsName (int m) { return m == meterHawthorne ? "HAWTHORNE" : m == meterWhitman ? "WHITMAN" : m == meterTime ? "TIME" : "FOLLOW"; }
 
     /** The meter bridge's own settings (TWAIN's METER BRIDGE key): how every bridge draws. */

@@ -24,6 +24,7 @@ inline std::unique_ptr<juce::XmlElement> twainToXml (const TwainNode& t)
     x->setAttribute ("talkLevel", (double) t.talkLevel.load());
     x->setAttribute ("mono", t.mono.load());
     x->setAttribute ("meters", t.meterShows.load());
+    x->setAttribute ("cueFolded", t.cueFolded.load());
     auto* mb = x->createNewChildElement ("METERBRIDGE");
     mb->setAttribute ("rotate", t.bridge.rotate.load());
     mb->setAttribute ("rate", t.bridge.rate.load());
@@ -59,6 +60,7 @@ inline void twainFromXml (TwainNode& t, const juce::XmlElement& x)
     t.talkLevel = (float) x.getDoubleAttribute ("talkLevel", t.talkLevel.load());
     t.mono = x.getBoolAttribute ("mono", false);
     t.meterShows = juce::jlimit (0, (int) TwainNode::numMeterShows - 1, x.getIntAttribute ("meters", TwainNode::meterFollow));
+    t.cueFolded = x.getBoolAttribute ("cueFolded", false);
     if (auto* mb = x.getChildByName ("METERBRIDGE"))
     {
         const int r = mb->getIntAttribute ("rotate", 0);
@@ -247,6 +249,8 @@ public:
         addAndMakeVisible (settingsKey);
         bridgeKey.onClick = [this] { showBridgeSettings(); };
         addAndMakeVisible (bridgeKey);
+        foldButton.onClick = [this] { twain.cueFolded = ! twain.cueFolded.load(); foldChanged(); };
+        addAndMakeVisible (foldButton);
 
         // --- monitor source
         for (int s = 0; s < TwainNode::numSources; ++s)
@@ -371,6 +375,7 @@ public:
                                   accent, juce::Font (juce::FontOptions (courierBold).withHeight (30.0f)));
             auto st = headerArea.withTrimmedBottom (2).withTrimmedLeft (14 + 200).withRight (settingsKey.getX() - 16);
             st = st.withSizeKeepingCentre (st.getWidth(), 40);
+            if (st.getWidth() < 200) st = {};             // (folded narrow: no room for the status lines)
             g.setFont (juce::Font (juce::FontOptions (courierBold).withHeight (13.0f)));
             g.setColour (accent);
             g.drawText (statusLine(), st.withHeight (st.getHeight() / 2).translated (0, 4), juce::Justification::centredLeft, true);
@@ -379,8 +384,10 @@ public:
             g.drawText ("The monitor, speakers, eight headphone feeds and talkback. Its jacks are on MELVILLE's PATCHBAY",
                         st.withTrimmedTop (st.getHeight() / 2).translated (0, -2), juce::Justification::centredLeft, true);
         }
+        const bool folded = folded_;
         for (auto& [area, title] : { std::pair (roomArea, "CONTROL ROOM"), std::pair (feedsArea, "CUE  /  HEADPHONES") })
         {
+            if (area.isEmpty()) continue;
             // a brushed steel faceplate, with its screws
             auto a = area.toFloat();
             g.setGradientFill (juce::ColourGradient (juce::Colour (0xff303135), a.getX(), a.getY(), juce::Colour (0xff1e1f22), a.getX(), a.getBottom(), false));
@@ -402,10 +409,19 @@ public:
                 const float t = screwTurn (p, 7.0f);
                 g.drawLine (p.x - 3.0f * std::cos (t), p.y - 3.0f * std::sin (t), p.x + 3.0f * std::cos (t), p.y + 3.0f * std::sin (t), 1.5f);
             }
-            // the printed name, with an orange rule
+            // the printed name, with an orange rule (folded: up the strip, read from the bottom)
             g.setColour (orange);
             g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+            if (folded && area == feedsArea)
+            {
+                const auto c = area.toFloat().getCentre();
+                juce::Graphics::ScopedSaveState ss (g);
+                g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, c.x, c.y));
+                g.drawText (title, juce::Rectangle<float> (300.0f, 20.0f).withCentre (c), juce::Justification::centred);
+                continue;
+            }
             auto t = area.reduced (24, 12).removeFromTop (20);
+            if (area == feedsArea) t.removeFromRight (foldButton.getWidth() + 6);
             g.drawText (title, t, juce::Justification::centredLeft);
             g.fillRect (t.getX(), t.getBottom() + 2, t.getWidth(), 2);
         }
@@ -446,6 +462,8 @@ public:
         // the monitor's LED ladder
         drawMeter (g, monitorMeter, shownMonitor);
 
+        if (folded) return;
+
         // the cue grid: row names, column heads, a meter and a level per feed
         g.setFont (juce::Font (juce::FontOptions (11.0f)));
         for (int i = 0; i < (int) rowAreas.size() && i < (int) shownRows.size(); ++i)
@@ -456,17 +474,10 @@ public:
             {
                 g.setColour (silk.withAlpha (0.2f));
                 g.drawHorizontalLine (ra.getY(), (float) ra.getX(), (float) feedsArea.getRight() - 24.0f);
-                if (i == 0)
-                {
-                    // nothing cabled into any cue input: say where they come from
-                    g.setColour (silk.withAlpha (0.45f));
-                    g.drawText ("Nothing is cabled into TWAIN's cue inputs - patch tracks to TWAIN Cue 1-16 to give each player their own mix",
-                                ra.withY (ra.getY() - 30).withHeight (24).withTrimmedLeft (6), juce::Justification::centredLeft);
-                }
             }
             if (juce::isPositiveAndBelow (r, rowNames.size()))
             {
-                g.setColour (silk.withAlpha (0.9f));
+                g.setColour (silk.withAlpha (r < TwainNode::numCues && cueEmpty (r) ? 0.4f : 0.9f));   // (dim: nothing cabled into it yet)
                 g.drawFittedText (rowNames[r], ra.withWidth (rowLabelW - 6).reduced (6, 0), juce::Justification::centredLeft, 1);
             }
         }
@@ -477,7 +488,7 @@ public:
             g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
             g.setColour (silk.withAlpha (0.75f));
             g.drawText (url.isNotEmpty() ? "ON A PHONE:  " + url : juce::String ("(the phones page isn't running)"),
-                        feedsArea.reduced (24, 12).removeFromTop (20), juce::Justification::centredRight);
+                        feedsArea.reduced (24, 12).removeFromTop (20).withTrimmedRight (foldButton.getWidth() + 10), juce::Justification::centredRight);
         }
         g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
         for (int f = 0; f < TwainNode::numFeeds; ++f)
@@ -511,7 +522,13 @@ public:
         r = r.reduced (12);
         roomArea = r.removeFromLeft (300);
         r.removeFromLeft (10);
-        feedsArea = r;
+        folded_ = twain.cueFolded.load();
+        feedsArea = folded_ ? r.removeFromLeft (foldedWidth) : r;
+        foldButton.setBounds (folded_ ? feedsArea.withSizeKeepingCentre (26, 26).withY (feedsArea.getY() + 12)
+                                      : feedsArea.reduced (18, 12).removeFromTop (22).removeFromRight (26).withSizeKeepingCentre (26, 26));
+        foldButton.folded = folded_;
+        foldButton.setTooltip (folded_ ? "Open the CUE / HEADPHONES side out again" : "Fold the CUE / HEADPHONES side away (TWAIN's window narrows to the control room)");
+        for (auto* c : cueComponents()) c->setVisible (! folded_);
 
         {
             auto a = roomArea.reduced (24, 12).withTrimmedTop (34);
@@ -549,6 +566,7 @@ public:
             for (auto* b : meterButtons) b->setBounds (row.removeFromLeft (w4).reduced (2, 0));
         }
 
+        if (! folded_)
         {
             auto a = feedsArea.reduced (24, 12).withTrimmedTop (34);
             auto heads = a.removeFromTop (22);
@@ -565,14 +583,9 @@ public:
                 feedMeters.push_back (lv.removeFromRight (10));
                 feedLevels[f]->setBounds (lv.withTrimmedRight (6));
             }
-            // only the cue inputs with something cabled into them get a row of knobs (then MIX and CLICK)
+            // every cue input gets its row of knobs, cabled or not (then MIX and CLICK)
             shownRows.clear();
-            for (int c = 0; c < TwainNode::numCues; ++c)
-                if (rowNames.isEmpty() || ! cueEmpty (c)) shownRows.push_back (c);
-                else for (int f = 0; f < TwainNode::numFeeds; ++f) cells[f * TwainNode::numCues + c]->setVisible (false);
-            shownRows.push_back (TwainNode::numCues);
-            shownRows.push_back (TwainNode::numCues + 1);
-            if (shownRows.size() == 2) a.removeFromTop (34);       // (room for the hint)
+            for (int c = 0; c < TwainNode::numCues + 2; ++c) shownRows.push_back (c);
             const int rowH = juce::jmax (18, a.getHeight() / (TwainNode::numCues + 2));     // (the knobs keep their size; the rows close up)
             rowAreas.clear();
             for (int row : shownRows)
@@ -623,6 +636,70 @@ public:
     }
 
 private:
+    /** The fold key at the end of CUE / HEADPHONES' title: a chevron, pointing the way it goes. */
+    struct FoldButton : juce::Button
+    {
+        FoldButton() : juce::Button ("fold") {}
+        bool folded = false;
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (1.0f);
+            g.setColour (juce::Colour (0xff17181a).brighter (down ? 0.25f : over ? 0.15f : 0.0f));
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (TwainLookAndFeel::orange().withAlpha (over ? 1.0f : 0.8f));
+            g.drawRoundedRectangle (r, 4.0f, 1.0f);
+            const auto c = r.getCentre();
+            const float d = folded ? -1.0f : 1.0f;        // (open: points left, it folds that way; folded: right)
+            juce::Path p;
+            p.startNewSubPath (c.x + 3.0f * d, c.y - 6.0f);
+            p.lineTo (c.x - 3.0f * d, c.y);
+            p.lineTo (c.x + 3.0f * d, c.y + 6.0f);
+            g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    };
+
+    std::vector<juce::Component*> cueComponents()
+    {
+        std::vector<juce::Component*> v;
+        for (auto* k : cells) v.push_back (k);
+        for (auto* k : mixKnobs) v.push_back (k);
+        for (auto* k : clickKnobs) v.push_back (k);
+        for (auto* k : feedLevels) v.push_back (k);
+        return v;
+    }
+
+    /** Folded or opened: the window narrows to the control room (and its strip), or goes back to
+        the width it had. (Full screen or maximised, it stays as it is.) */
+    void foldChanged()
+    {
+        resized();
+        repaint();
+        auto* w = dynamic_cast<juce::ResizableWindow*> (getTopLevelComponent());
+        if (w == nullptr || w == static_cast<juce::Component*> (this)) { windowFolded = -1; return; }
+        const bool folded = twain.cueFolded.load();
+        windowFolded = folded ? 1 : 0;
+        if (w->isFullScreen() || w->isKioskMode()) return;
+        auto* lim = w->getConstrainer();
+        const int extra = w->getWidth() - getWidth();          // (the window's own frame)
+        if (folded)
+        {
+            if (lim != nullptr) { openMinWidth = lim->getMinimumWidth(); openMaxWidth = lim->getMaximumWidth(); }
+            openWidth = w->getWidth();
+            const int width = 12 + 300 + 10 + foldedWidth + 12 + extra;
+            if (lim != nullptr) { lim->setMinimumWidth (width); lim->setMaximumWidth (width); }
+            w->setSize (width, w->getHeight());
+        }
+        else
+        {
+            if (lim != nullptr) { lim->setMaximumWidth (juce::jmax (openMaxWidth, 1000)); lim->setMinimumWidth (openMinWidth > 0 ? openMinWidth : 900); }
+            w->setSize (juce::jmax (openWidth, openMinWidth, 900), w->getHeight());
+        }
+    }
+    static constexpr int foldedWidth = 44;
+    FoldButton foldButton;
+    bool folded_ = false;
+    int windowFolded = -1, openWidth = 1500, openMinWidth = 0, openMaxWidth = 10000;
+
     // a level, as a bar that fills: drag across it, double-click for its default
     void knob (juce::Slider& k, const juce::String& tip, std::function<void (double)> set, double lo, double hi, double dflt)
     {
@@ -835,6 +912,11 @@ private:
         // the meters fall back like a PPM
         auto fall = [] (float& shown, std::atomic<float>& peak) { shown = juce::jmax (peak.exchange (0.0f), shown * 0.8f); };
         fall (shownMonitor, twain.monitorPeak);
+        if (isShowing() && (twain.cueFolded.load() ? 1 : 0) != windowFolded)
+        {
+            if (windowFolded < 0 && ! twain.cueFolded.load()) windowFolded = 0;   // (open, as it started: nothing to do)
+            else foldChanged();
+        }
         for (int f = 0; f < TwainNode::numFeeds; ++f) fall (shownFeed[(size_t) f], twain.feedPeak[(size_t) f]);
         repaint (monitorMeter.expanded (2));
         for (auto& m : feedMeters) repaint (m.expanded (2));
