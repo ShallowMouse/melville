@@ -30,12 +30,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import net      # noqa: E402
 import osc      # noqa: E402
 import pages    # noqa: E402
+import splash   # noqa: E402
 import update   # noqa: E402
 
 VERSION = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")).read().strip()
 MELVILLE_PORT, OWN_PORT = 8100, 9100
 STATE_DIR = os.environ.get("METERBRIDGE_STATE", "/var/lib/meterbridge")
 NAME = "METER BRIDGE"
+INTRO_S = 2.8              # the power-on sweep, on starting
 PAIR_FILE = os.environ.get("METERBRIDGE_PAIR_FILE", "/run/meterbridge-pair")   # ("sudo meterbridge-pair": PAIR from a shell)
 
 
@@ -464,6 +466,7 @@ class Screen:
         self.config_rev = -1
         pages.height_of = height_of
         self.pages = pages.Pages(self)
+        self.started = time.time()
         self.cols = []
         self.clock = pygame.time.Clock()
         self.last = time.time()
@@ -508,6 +511,37 @@ class Screen:
         self.fb = fb
         return fb.surface(pg), fb.w, fb.h
 
+    def _intro(self, t):
+        """Powering on: the logo (as the boot splash left it), the LEDs behind it sweeping up to the
+        top and falling back, the peak lamps flashing once, then the logo fading into the bridge."""
+        pg, c = self.pg, self.canvas
+        if self.logo is None or self.logo.get_size() != (self.W, self.H):
+            self.logo = splash.draw(pg, (self.W, self.H), clear=True)
+        c.fill(splash.BG)
+        n = 40
+        w = self.W / float(n)
+        top = int(self.H * 0.08)
+        tall = self.H - top * 2
+        for i in range(n):
+            # each column a little after the one to its left: up by 1.2 s, down by 2.2 s
+            k = (t - 0.35 - i * 0.012) / 0.7
+            up = 0.0 if k <= 0 else min(1.0, k) if k < 1.0 else max(0.0, 1.0 - (k - 1.0) * 0.9)
+            if up <= 0:
+                continue
+            h = int(tall * up)
+            x = int(i * w + w * 0.2)
+            seg = max(2, self.S(3))
+            for y in range(0, h, seg + self.S(1)):
+                frac = y / float(tall)
+                col = (60, 230, 90) if frac < 0.7 else (240, 200, 60) if frac < 0.88 else (255, 60, 44)
+                pg.draw.rect(c, col, (x, self.H - top - y - seg, int(w * 0.6), seg))
+            if 1.0 < k < 1.35:                 # (the peak lamps, as the sweep tops out)
+                pg.draw.rect(c, (255, 40, 30), (x, top - self.S(8), int(w * 0.6), self.S(4)))
+        # the logo over the sweep, then away at the end
+        fade = 255 if t < INTRO_S - 0.6 else int(255 * max(0.0, (INTRO_S - t) / 0.6))
+        self.logo.set_alpha(fade)
+        c.blit(self.logo, (0, 0))
+
     def _set_rotation(self, twain):
         """TWAIN's rotation (or, until MELVILLE says, the options file's); a portrait screen on its side."""
         rot = twain if twain is not None else self.env_rotate
@@ -523,6 +557,12 @@ class Screen:
         self.font_title, self.font_name, self.font_scale, self.font_small = F(30), F(19), F(17), F(15)
         self.font_big, self.font_counter, self.font_mid = F(64), F(300), F(110)
         self.rev = -1                         # (laid out again)
+        self.logo = None
+        if self.fb is not None:               # (the boot splash, the way up the screen now is)
+            try:
+                splash.save_raw(self.pg, self.fb, self.rotate, os.path.join(STATE_DIR, "splash.raw"))
+            except Exception as e:            # (never worth not starting over)
+                print("meter bridge: no boot splash (%s)" % e, flush=True)
 
     def _font(self, px):
         """A font of this many pixels (kept: making one each frame is slow on a Zero)."""
@@ -620,6 +660,15 @@ class Screen:
             elif e.type == pg.QUIT:
                 raise SystemExit
         self.link.pair_tick()
+        if time.time() - self.started < INTRO_S and not os.environ.get("METERBRIDGE_NO_INTRO"):
+            self._intro(time.time() - self.started)
+            self._present()
+            shot = os.environ.get("METERBRIDGE_SHOT")
+            if shot and time.time() - self.born > float(os.environ.get("METERBRIDGE_SHOT_AFTER", "8")):
+                self.pg.image.save(self.canvas, shot)
+                raise SystemExit
+            self.clock.tick(60)
+            return
         if os.path.exists(PAIR_FILE):                  # (PAIR from a shell on the Pi: root only, so as good as the button)
             try:
                 os.remove(PAIR_FILE)

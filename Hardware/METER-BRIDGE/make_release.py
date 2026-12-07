@@ -20,7 +20,7 @@ def package():
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
         for f in sorted(os.listdir(os.path.join(HERE, "app"))):
-            if f.endswith(".py") or f == "VERSION":
+            if f.endswith((".py", ".png", ".ttf", ".txt")) or f == "VERSION":
                 info = t.gettarinfo(os.path.join(HERE, "app", f), arcname="meterbridge/" + f)
                 info.uid = info.gid = 0
                 info.uname = info.gname = "root"

@@ -79,14 +79,37 @@ if [ -f "$CONFIG" ] && ! grep -q "^dtoverlay=vc4-kms-v3d" "$CONFIG"; then
   echo "dtoverlay=vc4-kms-v3d" >> "$CONFIG"
   echo "   (the KMS display driver switched on: reboot once it's done)"
 fi
+# no rainbow square at power-on
+if [ -f "$CONFIG" ] && ! grep -q "^disable_splash=1" "$CONFIG"; then echo "disable_splash=1" >> "$CONFIG"; fi
 
 # the screen: no console on it, no blanking; and its mode if told
 CMDLINE=/boot/firmware/cmdline.txt; [ -f "$CMDLINE" ] || CMDLINE=/boot/cmdline.txt
 if [ -f "$CMDLINE" ]; then
+  # a quiet boot: the kernel's text on a console nobody sees (tty3), no raspberries, no cursor
   sed -i 's/ consoleblank=[0-9]*//; s/ vt.global_cursor_default=[0-9]*//; s/ video=HDMI-A-1:[^ ]*//' "$CMDLINE"
-  sed -i '1 s/$/ consoleblank=0 vt.global_cursor_default=0/' "$CMDLINE"
+  sed -i 's/ quiet//; s/ loglevel=[0-9]*//; s/ logo.nologo//; s/ systemd.show_status=[a-z]*//; s/ rd.udev.log_level=[0-9]*//' "$CMDLINE"
+  sed -i 's/console=tty1/console=tty3/' "$CMDLINE"
+  sed -i '1 s/$/ consoleblank=0 vt.global_cursor_default=0 quiet loglevel=3 logo.nologo systemd.show_status=false rd.udev.log_level=3/' "$CMDLINE"
   [ -n "$MODE" ] && sed -i "1 s/\$/ video=HDMI-A-1:${MODE}@60/" "$CMDLINE"
 fi
+
+# the MELVILLE logo as early in boot as the screen's there (the bridge leaves it ready: splash.raw)
+cat > /etc/systemd/system/meterbridge-splash.service <<'UNIT'
+[Unit]
+Description=MELVILLE meter bridge: the logo while it boots
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+ConditionPathExists=/var/lib/meterbridge/splash.raw
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for i in $(seq 50); do [ -e /dev/fb0 ] && break; sleep 0.1; done; cat /var/lib/meterbridge/splash.raw > /dev/fb0 2>/dev/null; true'
+
+[Install]
+WantedBy=sysinit.target
+UNIT
+systemctl enable meterbridge-splash.service >/dev/null 2>&1 || true
 
 # PAIR from a shell on the Pi (for when there's no button): sudo meterbridge-pair
 printf '#!/bin/sh\n# say yes to MELVILLE asking to pair (as the PAIR button does)\ntouch /run/meterbridge-pair\n' > /usr/local/bin/meterbridge-pair

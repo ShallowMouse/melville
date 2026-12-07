@@ -83,3 +83,12 @@ name, your own labels) onto a picture of its screen, move and size them. They're
 fractions of the screen, so a design fits any bridge from 1920 x 480 to 4K. A page with no design
 is the built-in one, which lays itself out to fit (more rows on a squarer screen).
 
+## Its boot: the MELVILLE logo
+
+The installer quietens the Pi's boot (the kernel's text goes to a console nobody sees, no
+raspberries, no cursor, no rainbow square) and puts the MELVILLE logo up as soon as the screen's
+there (meterbridge-splash.service copies a picture the bridge leaves ready, turned the way its
+screen is). Then the bridge powers on: its LEDs sweep up and fall back behind the logo, and it
+fades into its meters. (A second of black while the Pi's firmware starts can't be helped.)
+Courier Prime: SIL Open Font Licence (CourierPrime-OFL.txt).
+
