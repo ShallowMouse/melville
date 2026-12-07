@@ -26,7 +26,12 @@ public:
         bridgePick.setTooltip ("Which meter bridge's pages you're designing (each has its own)");
         addAndMakeVisible (bridgePick);
 
-        for (auto& [w, h] : shapes) shapePick.addItem (juce::String (w) + " x " + juce::String (h), shapePick.getNumItems() + 1);
+        juce::String group;
+        for (size_t i = 0; i < shapes.size(); ++i)
+        {
+            if (group != shapes[i].group) { group = shapes[i].group; shapePick.addSectionHeading (group); }
+            shapePick.addItem (juce::String (shapes[i].first) + " x " + juce::String (shapes[i].second) + "   " + shapes[i].note, (int) i + 1);
+        }
         shapePick.onChange = [this] { saveShape(); resized(); repaint(); };
         shapePick.setTooltip ("Its screen's shape, so the picture here matches it (the design fits any size)");
         addAndMakeVisible (shapePick);
@@ -174,7 +179,7 @@ public:
         auto top = r.removeFromTop (30);
         bridgePick.setBounds (top.removeFromLeft (360));
         top.removeFromLeft (10);
-        shapePick.setBounds (top.removeFromLeft (150));
+        shapePick.setBounds (top.removeFromLeft (290));
         top.removeFromLeft (20);
         for (auto* b : pageTabs) b->setBounds (top.removeFromLeft (120).reduced (2, 0));
         r.removeFromTop (12);
@@ -189,7 +194,7 @@ public:
         r.removeFromBottom (10);
 
         // the screen, its shape, as big as fits
-        const auto [sw, sh] = shapes[(size_t) juce::jmax (0, shapePick.getSelectedItemIndex())];
+        const int sw = shapes[(size_t) shapeIndex()].first, sh = shapes[(size_t) shapeIndex()].second;
         const float aspect = (float) sw / (float) sh;
         auto avail = r.reduced (8);
         int w = avail.getWidth(), h = juce::roundToInt ((float) w / aspect);
@@ -345,7 +350,31 @@ private:
         for (auto& k : kinds) if (t == k.type) return k;
         return kinds[0];
     }
-    static constexpr std::array<std::pair<int, int>, 5> shapes { { { 1920, 480 }, { 1920, 540 }, { 1280, 400 }, { 3840, 1080 }, { 3840, 2160 } } };
+    // the screens a bridge is likely to be: bar screens first, then ultrawides, then ordinary ones
+    struct Shape { int first, second; const char* group; const char* note; };
+    static constexpr std::array<Shape, 20> shapes { {
+        { 1920, 480,  "Bar screens", "4:1, the usual 8.8\" bar" },
+        { 1920, 440,  "Bar screens", "12.3\" and 14.9\" bars" },
+        { 1920, 360,  "Bar screens", "16:3, 12.6\" bars" },
+        { 1920, 540,  "Bar screens", "32:9" },
+        { 1920, 720,  "Bar screens", "8:3, 12.3\" dash screens" },
+        { 1280, 400,  "Bar screens", "16:5, 7.9\" bars" },
+        { 1280, 480,  "Bar screens", "8:3" },
+        { 1280, 320,  "Bar screens", "4:1, small" },
+        { 3840, 960,  "Bar screens", "4:1, 4K wide" },
+        { 3840, 1100, "Bar screens", "28\" and 35\" bars" },
+        { 2560, 1080, "Ultrawide", "21:9" },
+        { 3440, 1440, "Ultrawide", "21:9" },
+        { 3840, 1080, "Ultrawide", "32:9" },
+        { 1024, 600,  "Ordinary screens", "7\" and 10\" panels" },
+        { 1280, 720,  "Ordinary screens", "720p" },
+        { 1280, 800,  "Ordinary screens", "16:10" },
+        { 1920, 1080, "Ordinary screens", "1080p" },
+        { 1920, 1200, "Ordinary screens", "16:10" },
+        { 2560, 1440, "Ordinary screens", "1440p" },
+        { 3840, 2160, "Ordinary screens", "4K" },
+    } };
+    int shapeIndex() const { return juce::jlimit (0, (int) shapes.size() - 1, shapePick.getSelectedId() - 1); }
     static constexpr int gridX = 96, gridY = 48;
     static float snap (float v, int grid) { return std::round (v * (float) grid) / (float) grid; }
 
@@ -590,7 +619,7 @@ private:
         int shape = 0;
         for (size_t s = 0; s < shapes.size(); ++s)
             if (set[TwainNode::pageShape] == juce::String (shapes[s].first) + "x" + juce::String (shapes[s].second)) shape = (int) s;
-        shapePick.setSelectedItemIndex (shape, juce::dontSendNotification);
+        shapePick.setSelectedId (shape + 1, juce::dontSendNotification);
         for (int p = 0; p < pageTabs.size(); ++p) pageTabs[p]->setToggleState (p == page, juce::dontSendNotification);
         resized();
         repaint();
@@ -598,7 +627,7 @@ private:
 
     void saveShape()
     {
-        const auto& s = shapes[(size_t) juce::jmax (0, shapePick.getSelectedItemIndex())];
+        const auto& s = shapes[(size_t) shapeIndex()];
         twain.setPage (serial(), TwainNode::pageShape, juce::String (s.first) + "x" + juce::String (s.second));
     }
 
