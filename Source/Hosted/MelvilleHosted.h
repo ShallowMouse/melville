@@ -211,7 +211,7 @@ namespace melville
         read and what they're called, and MELVILLE sends whichever is wanted to the bridge. */
     namespace bridge
     {
-        enum { hawthorne = 0, whitman = 1, numSources = 2, maxChannels = 128 };
+        enum { hawthorne = 0, whitman = 1, sidecar = 2, numSources = 3, maxChannels = 128 };
         /** A meter's peak since the last call (raised, never lowered: MELVILLE takes it). Any thread. */
         void level (int source, int channel, float peak) noexcept;
         /** What the meters are: their names (the last `mains` are the main or master pair, shown apart),

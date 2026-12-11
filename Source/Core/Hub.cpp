@@ -68,6 +68,8 @@ Hub::Hub()
     addNode (std::move (link));
     addNode (std::make_unique<ClockNode>());       // the click and LTC (MELVILLE's)
     addNode (std::make_unique<TwainNode>());       // the control room
+    for (int n = 1; n <= numSidecars; ++n)
+        addNode (std::make_unique<SidecarNode> (n));   // the sidecars: small second desks
     {
         // the MIDI patch bay: keyboards, FULLER's steps and the clock out; ALCOTT's slots and the MIDI outs in
         auto m = std::make_unique<MidiNode>();
@@ -99,6 +101,8 @@ Hub::Hub()
         { Step::process, node ("poe") },         // (first of the players: its notes play ALCOTT in the same block)
         { Step::process, node ("thoreau") },
         { Step::process, node ("alcott") },     // (after FULLER: its steps play ALCOTT in the same block)
+        { Step::process, node ("sidecar") },    // the sidecars: what's cabled in this block, mixed in time for the tape
+        { Step::process, node ("sidecar2") },
         { Step::process, node ("hawthorne") },
         { Step::pull,    node ("clock") },      // click and LTC from the clock (the tape published this block)
         { Step::pull,    node ("route") },      // Hawthorne's tracks, this block

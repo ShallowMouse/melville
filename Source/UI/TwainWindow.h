@@ -38,7 +38,7 @@ inline std::unique_ptr<juce::XmlElement> twainToXml (const TwainNode& t)
     {
         auto* pe = mb->createNewChildElement ("PAGES");
         pe->setAttribute ("bridge", serial);
-        for (int p = 0; p <= TwainNode::numBridgePages; ++p)
+        for (int p = 0; p < TwainNode::numPageSlots; ++p)
             if (set[(size_t) p].isNotEmpty())
             {
                 auto* e = pe->createNewChildElement ("PAGE");
@@ -87,7 +87,7 @@ inline void twainFromXml (TwainNode& t, const juce::XmlElement& x)
         std::map<juce::String, TwainNode::PageSet> pages;
         for (auto* pe : mb->getChildWithTagNameIterator ("PAGES"))
             for (auto* e : pe->getChildWithTagNameIterator ("PAGE"))
-                pages[pe->getStringAttribute ("bridge")][(size_t) juce::jlimit (0, (int) TwainNode::numBridgePages, e->getIntAttribute ("page"))]
+                pages[pe->getStringAttribute ("bridge")][(size_t) juce::jlimit (0, (int) TwainNode::numPageSlots - 1, e->getIntAttribute ("page"))]
                     = e->getAllSubText().trim();
         t.setAllPages (std::move (pages));
         ++t.bridge.rev;
@@ -300,7 +300,7 @@ public:
         // --- the meter bridge: what it shows
         for (int m = 0; m < TwainNode::numMeterShows; ++m)
         {
-            auto* b = meterButtons.add (new juce::TextButton (TwainNode::meterShowsName (m)));
+            auto* b = meterButtons.add (new juce::TextButton (m == TwainNode::meterHawthorne ? juce::String ("TAPE") : juce::String (TwainNode::meterShowsName (m))));
             b->setClickingTogglesState (true);
             b->setRadioGroupId (3);
             b->setColour (juce::TextButton::buttonOnColourId, accent.darker (0.3f));
@@ -308,6 +308,7 @@ public:
             b->setTooltip (m == TwainNode::meterFollow ? "The meter bridge follows what you're doing: Hawthorne's tracks while anything's armed or recording, WHITMAN's channels otherwise"
                          : m == TwainNode::meterHawthorne ? "The meter bridge shows Hawthorne's tracks (and its master)"
                          : m == TwainNode::meterWhitman ? "The meter bridge shows WHITMAN's channels (and its main pair)"
+                         : m == TwainNode::meterSidecar ? "The meter bridge shows the SIDECAR's channels (and its mix)"
                          : "The meter bridge shows the tape transport: the time, bar and beat, what the deck's doing and the marker");
             addAndMakeVisible (b);
         }

@@ -99,6 +99,141 @@ int main()
                      juce::SystemStats::getNumCpus(), us[0], us[1]);
     }
 
+    // --- the SIDECAR: each model's levels, EQ, character, noise, routing and saving
+    {
+        const double fs = 48000.0;
+        const int blk = 512;
+        auto run = [&] (SidecarNode& sc, std::function<float (int ch, int i)> in, int blocks, std::vector<std::vector<float>>& outs)
+        {
+            sc.prepare (fs, blk);
+            std::vector<std::vector<float>> ins (16, std::vector<float> (blk, 0.0f));
+            std::vector<std::vector<float>> o (SidecarNode::numOuts, std::vector<float> (blk, 0.0f));
+            outs.assign (SidecarNode::numOuts, {});
+            std::vector<const float*> ip; std::vector<float*> op;
+            for (auto& v : ins) ip.push_back (v.data());
+            for (auto& v : o) op.push_back (v.data());
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int c = 0; c < 16; ++c) for (int i = 0; i < blk; ++i) ins[(size_t) c][(size_t) i] = in (c, b * blk + i);
+                sc.process (ip.data(), op.data(), blk);
+                for (int k = 0; k < SidecarNode::numOuts; ++k) outs[(size_t) k].insert (outs[(size_t) k].end(), o[(size_t) k].begin(), o[(size_t) k].end());
+            }
+        };
+        auto rmsDb = [] (const std::vector<float>& v, size_t from)
+        {
+            double e = 0.0; for (size_t i = from; i < v.size(); ++i) e += (double) v[i] * v[i];
+            return 10.0 * std::log10 (e / (double) (v.size() - from) + 1e-30);
+        };
+        auto sine = [fs] (float hz, float dbfs) { const float a = juce::Decibels::decibelsToGain (dbfs) * 1.41421356f;
+                                                  return [=] (int c, int i) { return c == 0 ? a * (float) std::sin (juce::MathConstants<double>::twoPi * hz * i / fs) : 0.0f; }; };
+        std::vector<std::vector<float>> out;
+        // levels: a 0 VU tone (-18 dBFS rms) through channel 1 at unity, panned centre on the desks (-3 dB), one side on the pairs
+        for (int m = 0; m < sidecar::numModels; ++m)
+        {
+            SidecarNode sc (1);
+            sc.model = m;
+            run (sc, sine (1000.0f, -18.0f), 40, out);
+            const double l = rmsDb (out[SidecarNode::mixL], 10000);
+            const double want = sidecar::info (m).pan ? -21.0 : -18.0;
+            CHECK (std::abs (l - want) < 0.6);
+            std::printf ("SIDECAR %s: 0 VU in -> %.1f dBFS out (want %.1f)\n", sidecar::info (m).name, l, want);
+        }
+        // the 1066: +16 dB at its 10 kHz shelf lifts 10 kHz by about 12-16 dB; the 18 dB/oct HPF at 160 Hz takes 40 Hz down hard
+        {
+            SidecarNode sc (1);
+            sc.model = sidecar::bcm10;
+            sc.ch[0].highDb = 16.0f;
+            run (sc, sine (12000.0f, -30.0f), 40, out);
+            const double lift = rmsDb (out[SidecarNode::mixL], 10000) - (-33.0);
+            CHECK (lift > 10.0 && lift < 17.0);
+            sc.ch[0].highDb = 0.0f; sc.ch[0].hpf = 3;
+            run (sc, sine (40.0f, -30.0f), 60, out);
+            const double cut = (-33.0) - rmsDb (out[SidecarNode::mixL], 20000);
+            CHECK (cut > 25.0);
+            std::printf ("SIDECAR BCM10: 10 kHz shelf +16 -> %+.1f dB at 12 kHz; HPF 160 takes 40 Hz down %.0f dB\n", lift, cut);
+        }
+        // the 550A: +12 at 1.5 kHz (mid) is +12 there, and its proportional Q: +2 is broad (still lifting an octave away)
+        {
+            SidecarNode sc (1);
+            sc.model = sidecar::api1604;
+            sc.ch[0].apiMid = 10; sc.ch[0].apiMidF = 2;
+            run (sc, sine (1500.0f, -30.0f), 40, out);
+            const double at = rmsDb (out[SidecarNode::mixL], 10000) - (-33.0);
+            CHECK (std::abs (at - 12.0) < 1.0);
+            // channel 13 has no EQ (550A on twelve only)
+            SidecarNode s2 (1);
+            s2.model = sidecar::api1604;
+            s2.ch[12].apiMid = 10;
+            run (s2, [&] (int c, int i) { return c == 12 ? 0.0447f * (float) std::sin (juce::MathConstants<double>::twoPi * 1500.0 * i / fs) : 0.0f; }, 40, out);
+            CHECK (std::abs (rmsDb (out[SidecarNode::mixL], 10000) - (-33.0)) < 0.6);
+            // routing: bus 2 and the echo to echo bus 3
+            SidecarNode s3 (1);
+            s3.model = sidecar::api1604;
+            s3.ch[0].buses = 2; s3.ch[0].echoDb = 0.0f; s3.ch[0].echoBus = 2;
+            run (s3, sine (1000.0f, -18.0f), 30, out);
+            CHECK (std::abs (rmsDb (out[SidecarNode::bus2], 10000) - (-18.0)) < 0.6);
+            CHECK (rmsDb (out[SidecarNode::bus1], 10000) < -90.0);
+            CHECK (std::abs (rmsDb (out[SidecarNode::echo3], 10000) - (-18.0)) < 0.6);
+            std::printf ("SIDECAR API 1604: 550A +12 at 1.5 kHz -> %+.1f dB; bus 2 and echo 3 routed\n", at);
+        }
+        // the M67's roll-off: 3 dB down near 150 Hz, more below
+        {
+            SidecarNode sc (1);
+            sc.model = sidecar::shureM67;
+            sc.ch[0].lowCut = true;
+            run (sc, sine (150.0f, -30.0f), 40, out);
+            const double at150 = rmsDb (out[SidecarNode::mixL], 10000) - (-30.0);
+            CHECK (at150 < -2.0 && at150 > -4.5);
+            std::printf ("SIDECAR M67: low-frequency roll-off %.1f dB at 150 Hz\n", at150);
+        }
+        // character: pushed 12 dB, the Altec's valves add far more (and second) harmonic than the Neve
+        auto thd = [&] (int m)
+        {
+            SidecarNode sc (1);
+            sc.model = m;
+            sc.ch[0].gainDb = 12.0f;
+            sc.ch[0].faderDb = -12.0f;
+            run (sc, sine (1000.0f, -18.0f), 40, out);
+            // the 2nd harmonic's level against the fundamental (Goertzel)
+            auto bin = [&] (double hz)
+            {
+                const auto& v = out[SidecarNode::mixL];
+                const double w = juce::MathConstants<double>::twoPi * hz / fs, c = 2.0 * std::cos (w);
+                double s0 = 0, s1 = 0, s2 = 0;
+                for (size_t i = 9600; i < v.size(); ++i) { s0 = v[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+                return std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2);
+            };
+            return 20.0 * std::log10 (bin (2000.0) / bin (1000.0) + 1e-12);
+        };
+        const double neveH2 = thd (sidecar::bcm10), altecH2 = thd (sidecar::altec1567);
+        CHECK (altecH2 > neveH2 + 20.0);
+        std::printf ("SIDECAR character pushed +12: 2nd harmonic Neve %.0f dB, Altec %.0f dB\n", neveH2, altecH2);
+        // noise: nothing in, everything at unity: the Altec hums and hisses well above the Neve
+        auto floorDb = [&] (int m) { SidecarNode sc (1); sc.model = m; run (sc, [] (int, int) { return 0.0f; }, 30, out); return rmsDb (out[SidecarNode::mixL], 4800); };
+        const double nNeve = floorDb (sidecar::bcm10), nAltec = floorDb (sidecar::altec1567);
+        CHECK (nNeve < -100.0 && nNeve > -120.0 && nAltec > -90.0 && nAltec < -78.0);
+        std::printf ("SIDECAR noise floor: Neve %.0f dBFS, Altec %.0f dBFS\n", nNeve, nAltec);
+        // the pairs: one box a side, or both in mono
+        {
+            SidecarNode sc (1);
+            sc.model = sidecar::shureM67;
+            auto onCh5 = [&] (int c, int i) { return c == 4 ? 0.177f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / fs) : 0.0f; };
+            run (sc, onCh5, 30, out);
+            CHECK (rmsDb (out[SidecarNode::mixR], 10000) > -20.0 && rmsDb (out[SidecarNode::mixL], 10000) < -80.0);
+            sc.monoOut = true;
+            run (sc, onCh5, 30, out);
+            CHECK (std::abs (rmsDb (out[SidecarNode::mixL], 10000) - rmsDb (out[SidecarNode::mixR], 10000)) < 0.1);
+        }
+        // saving
+        {
+            SidecarNode a (2), b (2);
+            a.model = sidecar::api1604; a.monoOut = true; a.ch[7].apiHigh = 9; a.ch[3].buses = 5; a.unit[1].trebleDb = -4.0f; a.busDb[2] = -3.0f;
+            sidecarFromXml (b, *sidecarToXml (a));
+            CHECK (b.model.load() == sidecar::api1604 && b.monoOut.load() && b.ch[7].apiHigh.load() == 9 && b.ch[3].buses.load() == 5
+                   && b.unit[1].trebleDb.load() == -4.0f && b.busDb[2].load() == -3.0f);
+        }
+    }
+
     // --- TWAIN: a meter bridge's scope (what it's monitoring, and the correlation), and each bridge's pages
     {
         TwainNode tw;

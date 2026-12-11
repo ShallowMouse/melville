@@ -19,6 +19,7 @@
 #include "UI/WindowFrame.h"
 #include "UI/ClockWindow.h"
 #include "UI/TwainWindow.h"
+#include "UI/SidecarWindow.h"
 #include "UI/PhonesServer.h"
 #include "UI/OscControl.h"
 #include "Core/NetworkNode.h"
@@ -65,6 +66,29 @@ static juce::Image loadIcon (const juce::String& id, int px = 128)
         g.strokePath (band, juce::PathStrokeType (s * 0.04f));
         for (float cx : { 0.33f, 0.67f })
             g.fillRoundedRectangle (juce::Rectangle<float> (s * 0.09f, s * 0.14f).withCentre ({ s * cx, s * 0.84f }), s * 0.03f);
+        return img;
+    }
+    if (id.startsWith ("sidecar"))
+    {
+        // the SIDECAR's mark, drawn: a little desk beside a bigger one - three fader slots on a sloping panel
+        juce::Image img (juce::Image::ARGB, px, px, true);
+        juce::Graphics g (img);
+        const float s = (float) px;
+        const auto ink = Colours::forPart ("sidecar");
+        g.setColour (juce::Colour (0xff1c1d1f));
+        g.fillRoundedRectangle (0.0f, 0.0f, s, s, s * 0.16f);
+        juce::Path desk;
+        desk.addQuadrilateral (s * 0.16f, s * 0.78f, s * 0.84f, s * 0.78f, s * 0.74f, s * 0.26f, s * 0.26f, s * 0.26f);
+        g.setColour (ink.withAlpha (0.25f));
+        g.fillPath (desk);
+        g.setColour (ink);
+        g.strokePath (desk, juce::PathStrokeType (s * 0.035f));
+        for (int k = 0; k < 3; ++k)
+        {
+            const float x = s * (0.36f + 0.14f * (float) k);
+            g.fillRect (x - s * 0.012f, s * 0.40f, s * 0.024f, s * 0.30f);                    // a fader slot
+            g.fillRoundedRectangle (x - s * 0.045f, s * (0.46f + 0.07f * (float) ((k + 1) % 3)), s * 0.09f, s * 0.05f, s * 0.01f);   // its cap
+        }
         return img;
     }
     if (id == "alcott")
@@ -1663,6 +1687,8 @@ public:
             const auto id = parts[i]->id;
             const bool irving = id.startsWith ("pequod");
             if (irving && id != "pequod") continue;      // one IRVING tile for every instance
+            const bool sidecar = id.startsWith ("sidecar");
+            if (sidecar && id != "sidecar") continue;    // one SIDECAR tile for both
 
             auto* t = tiles.add (new Tile (parts[i]->title, loadIcon (id), Colours::forPart (id)));
             if (irving)
@@ -1677,6 +1703,21 @@ public:
                 t->setTooltip ("IRVING: click to bring it up. Right-click for a new instance");
                 t->onClick = [this] { showIrvingMenu (false); };
                 t->onRightClick = [this] { showIrvingMenu (true); };
+            }
+            else if (sidecar)
+            {
+                t->isLit = [] { return true; };          // (MELVILLE's own, like TWAIN)
+                t->setTooltip ("SIDECAR: a small second desk - a Neve BCM10, an API 1604, a pair of Altec 1567As or Shure M67s. "
+                               "Click for the first; right-click for SIDECAR 2");
+                auto show = [this] (const juce::String& which) { for (size_t k = 0; k < parts.size(); ++k) if (parts[k]->id == which) windows[k]->show(); };
+                t->onClick = [show] { show ("sidecar"); };
+                t->onRightClick = [show]
+                {
+                    juce::PopupMenu menu;
+                    menu.addItem ("SIDECAR", [show] { show ("sidecar"); });
+                    menu.addItem ("SIDECAR 2", [show] { show ("sidecar2"); });
+                    menu.showMenuAsync ({});
+                };
             }
             else
             {
@@ -1988,6 +2029,10 @@ public:
             tw->content = std::move (tp);
             parts.push_back (std::move (tw));
         }
+        if (auto sx = props.getUserSettings()->getXmlValue ("sidecars"))
+            for (auto* e : sx->getChildWithTagNameIterator ("SIDECAR"))
+                for (int n = 1; n <= melville::Hub::numSidecars; ++n)
+                    if (hub->getSidecar (n).port.id == e->getStringAttribute ("id")) melville::sidecarFromXml (hub->getSidecar (n), *e);
         parts.push_back (parts::makeHawthorne());
         parts.push_back (parts::makeEmerson());
         parts.push_back (parts::makeWhitman());
@@ -1995,6 +2040,18 @@ public:
         parts.push_back (parts::makePequod());
         parts.push_back (parts::makeAlcott());
         parts.push_back (parts::makePoe());
+        // the SIDECARs: small second desks, MELVILLE's own
+        for (int n = 1; n <= melville::Hub::numSidecars; ++n)
+        {
+            auto sp = std::make_unique<PartUI>();
+            sp->id = hub->getSidecar (n).port.id;
+            sp->title = hub->getSidecar (n).port.title;
+            sp->background = juce::Colour (0xff121314);
+            sp->minWidth = 1000;
+            sp->minHeight = 640;
+            sp->content = std::make_unique<melville::SidecarPanel> (*hub, n);
+            parts.push_back (std::move (sp));
+        }
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);   // (Hawthorne sets its own as the default)
         tooltips = std::make_unique<StudioTooltips>();
 
@@ -2200,7 +2257,7 @@ public:
                 int up = 0;
                 for (auto& p : parts)
                 {
-                    const bool on = p->id == "twain" || hub->isPartConnected (p->id);
+                    const bool on = p->id == "twain" || p->id.startsWith ("sidecar") || hub->isPartConnected (p->id);
                     up += on ? 1 : 0;
                     std::printf ("MELVILLE smoke: %-10s %s\n", p->id.toRawUTF8(), on ? "running" : "NOT RUNNING");
                 }
@@ -2255,6 +2312,11 @@ public:
             props.getUserSettings()->setValue ("tempoBpm", melville::transport().bpm.load());
             saveClockSettings();
             props.getUserSettings()->setValue ("twain", melville::twainToXml (hub->getTwain()).get());
+            {
+                juce::XmlElement sx ("SIDECARS");
+                for (int n = 1; n <= melville::Hub::numSidecars; ++n) sx.addChildElement (melville::sidecarToXml (hub->getSidecar (n)).release());
+                props.getUserSettings()->setValue ("sidecars", &sx);
+            }
             props.getUserSettings()->setValue ("tempoBeatsPerBar", melville::transport().beatsPerBar.load());
             hub->getNetwork().saveSettings (*props.getUserSettings());
             if (auto xml = hub->deviceManager.createStateXml())
@@ -2443,6 +2505,7 @@ public:
             tempo->setAttribute ("clickGain", (double) c.clickGain.load());
         }
         root->addChildElement (melville::twainToXml (hub->getTwain()).release());
+        for (int n = 1; n <= melville::Hub::numSidecars; ++n) root->addChildElement (melville::sidecarToXml (hub->getSidecar (n)).release());
         for (auto& [id, sp] : melville::sessionParts())
             if (sp.save)
                 if (auto x = sp.save())
@@ -2478,6 +2541,9 @@ public:
             for (auto& p : parts)
                 if (auto* tp = dynamic_cast<melville::TwainPanel*> (p->content.get())) tp->refresh();
         }
+        for (auto* e : root.getChildWithTagNameIterator ("SIDECAR"))
+            for (int n = 1; n <= melville::Hub::numSidecars; ++n)
+                if (hub->getSidecar (n).port.id == e->getStringAttribute ("id")) melville::sidecarFromXml (hub->getSidecar (n), *e);   // (the window sees rev change)
 
         const auto& sessions = melville::sessionParts();
         for (auto* part : root.getChildWithTagNameIterator ("PART"))

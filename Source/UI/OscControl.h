@@ -37,7 +37,7 @@
 //   /twain/source/mix  /twain/source/2track  /twain/source/ext1  /twain/source/ext2     press
 //   /twain/speakers/a  /twain/speakers/b  /twain/speakers/c                            press
 //   /twain/dim  /twain/mute  /twain/mono                                     press: on / off
-//   /twain/meters/follow  /hawthorne  /whitman  /time                       press: what the meter bridge shows
+//   /twain/meters/follow  /hawthorne  /whitman  /time  /sidecar             press: what the meter bridge shows
 //   /twain/ref                                                 press: the level to 0 dB
 //   /twain/level f       0..1 = -60 .. +6 dB (a knob)
 //   /twain/level/step f  half-dB steps, + or - (what an encoder sends)
@@ -582,6 +582,7 @@ private:
         if (a == "/twain/meters/hawthorne") { onPress ([&] { twain.meterShows = TwainNode::meterHawthorne; }); return; }
         if (a == "/twain/meters/whitman")   { onPress ([&] { twain.meterShows = TwainNode::meterWhitman; }); return; }
         if (a == "/twain/meters/time")      { onPress ([&] { twain.meterShows = TwainNode::meterTime; }); return; }
+        if (a == "/twain/meters/sidecar")   { onPress ([&] { twain.meterShows = TwainNode::meterSidecar; }); return; }
         if (a == "/twain/ref")  { onPress ([&] { twain.monitorLevel = 1.0f; });         return; }
         if (a == "/twain/level" && m.hasValue)
         {
@@ -742,7 +743,9 @@ private:
             if (sf.type != typeMeters || ! sf.connected) continue;
             const int shows = twain.meterShows.load();          // (TWAIN's METER BRIDGE keys)
             const bool timePage = shows == TwainNode::meterTime;
-            const int src = shows == TwainNode::meterHawthorne ? (int) bridge::hawthorne : shows == TwainNode::meterWhitman ? (int) bridge::whitman : follow;
+            const int src = shows == TwainNode::meterHawthorne ? (int) bridge::hawthorne : shows == TwainNode::meterWhitman ? (int) bridge::whitman
+                          : shows == TwainNode::meterSidecar ? (int) bridge::sidecar : follow;
+            const int wire = src == bridge::sidecar ? 3 : src;          // (to the bridge: 2 is the TIME page, 3 the SIDECAR)
             const auto& l = lay[(size_t) src];
             const bool every2 = now - sf.meterLayoutSent > 2000u;
             if (sf.configRev != bs.rev.load() || every2)
@@ -770,11 +773,11 @@ private:
                     sf.meterSource = src;
                     sf.meterRev = l.rev;
                     sf.meterLayoutSent = now;
-                    sf.sender->send ("/meters/layout", juce::OSCArgument (src), juce::OSCArgument (l.mains),
+                    sf.sender->send ("/meters/layout", juce::OSCArgument (wire), juce::OSCArgument (l.mains),
                                      juce::OSCArgument (l.names.joinIntoString ("\n")), juce::OSCArgument (l.armed),
                                      juce::OSCArgument (l.colours), juce::OSCArgument (l.title), juce::OSCArgument (l.busy ? 1 : 0));
                 }
-                sf.sender->send ("/meters/levels", juce::OSCArgument (src), juce::OSCArgument (recording), juce::OSCArgument (levels[(size_t) src]));
+                sf.sender->send ("/meters/levels", juce::OSCArgument (wire), juce::OSCArgument (recording), juce::OSCArgument (levels[(size_t) src]));
             }
             if (timePage || bs.clock.load())
                 sf.sender->send ("/meters/time", juce::OSCArgument (counter), juce::OSCArgument (barBeat), juce::OSCArgument (deck),
@@ -786,8 +789,8 @@ private:
             {
                 sf.pagesRev = twain.pagesRev.load();
                 sf.pagesSent = now;
-                for (int p = 0; p < TwainNode::numBridgePages; ++p)
-                    sf.sender->send ("/meters/page", juce::OSCArgument (p), juce::OSCArgument (pages[(size_t) p]));
+                for (int p : TwainNode::shownPages)
+                    sf.sender->send ("/meters/page", juce::OSCArgument (TwainNode::wirePage (p)), juce::OSCArgument (pages[(size_t) p]));
             }
             const auto key = markerLines + "|" + juce::String (markerIndex);
             if (sf.markersSent != key || every2)
@@ -795,7 +798,8 @@ private:
                 sf.markersSent = key;
                 sf.sender->send ("/meters/markers", juce::OSCArgument (markerLines), juce::OSCArgument (markerIndex));
             }
-            const auto& showing = pages[(size_t) (timePage ? TwainNode::pageTime : src == bridge::whitman ? TwainNode::pageWhitman : TwainNode::pageHawthorne)];
+            const auto& showing = pages[(size_t) (timePage ? TwainNode::pageTime : src == bridge::whitman ? TwainNode::pageWhitman
+                                                  : src == bridge::sidecar ? TwainNode::pageSidecar : TwainNode::pageHawthorne)];
             if (showing.contains ("\"scope\""))
             {
                 if (! scopeTaken)
@@ -864,6 +868,7 @@ private:
         lamp ("/twain/meters/hawthorne", twain.meterShows.load() == TwainNode::meterHawthorne);
         lamp ("/twain/meters/whitman", twain.meterShows.load() == TwainNode::meterWhitman);
         lamp ("/twain/meters/time", twain.meterShows.load() == TwainNode::meterTime);
+        lamp ("/twain/meters/sidecar", twain.meterShows.load() == TwainNode::meterSidecar);
         const float db = levelDb (twain.monitorLevel.load());
         lamp ("/twain/ref", std::abs (db) < 0.25f);
         o.push_back ({ "/twain/level", false, (db + 60.0f) / 66.0f, {} });

@@ -25,6 +25,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "ClockNode.h"
 #include "TwainNode.h"
+#include "SidecarNode.h"
 #include "MidiNode.h"
 #include "Patchbay.h"
 #include "Node.h"
@@ -130,6 +131,14 @@ public:
     std::function<void (juce::int64, int, double)> onBlockStart;
 
     /** MELVILLE's click and LTC out. */
+    /** The sidecars: two small second desks (SIDECAR, SIDECAR 2), n = 1 or 2. */
+    static constexpr int numSidecars = 2;
+    SidecarNode& getSidecar (int n) const
+    {
+        for (auto& x : nodes) if (auto* c = dynamic_cast<SidecarNode*> (x.get()); c != nullptr && c->number == n) return *c;
+        jassertfalse; static SidecarNode none (1); return none;
+    }
+
     TwainNode& getTwain() const
     {
         for (auto& n : nodes) if (auto* c = dynamic_cast<TwainNode*> (n.get())) return *c;

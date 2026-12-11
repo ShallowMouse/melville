@@ -36,15 +36,16 @@ public:
         shapePick.setTooltip ("Its screen's shape, so the picture here matches it (the design fits any size)");
         addAndMakeVisible (shapePick);
 
-        const char* pageNames[] = { "HAWTHORNE", "WHITMAN", "TIME" };
-        for (int p = 0; p < TwainNode::numBridgePages; ++p)
+        const char* pageNames[] = { "HAWTHORNE", "WHITMAN", "TIME", "SIDECAR" };
+        for (int t = 0; t < (int) TwainNode::shownPages.size(); ++t)
         {
-            auto* b = pageTabs.add (new juce::TextButton (pageNames[p]));
+            const int p = TwainNode::shownPages[(size_t) t];
+            auto* b = pageTabs.add (new juce::TextButton (pageNames[t]));
             b->setClickingTogglesState (true);
             b->setRadioGroupId (41);
             b->setColour (juce::TextButton::buttonOnColourId, accent.darker (0.3f));
             b->onClick = [this, p] { if (page != p) { page = p; loadPage(); } };
-            b->setTooltip (juce::String ("The page it shows for ") + (p == 2 ? "TWAIN's TIME key" : pageNames[p]));
+            b->setTooltip (juce::String ("The page it shows for ") + (p == TwainNode::pageTime ? juce::String ("TWAIN's TIME key") : juce::String (pageNames[t])));
             addAndMakeVisible (b);
         }
         pageTabs[0]->setToggleState (true, juce::dontSendNotification);
@@ -620,7 +621,7 @@ private:
         for (size_t s = 0; s < shapes.size(); ++s)
             if (set[TwainNode::pageShape] == juce::String (shapes[s].first) + "x" + juce::String (shapes[s].second)) shape = (int) s;
         shapePick.setSelectedId (shape + 1, juce::dontSendNotification);
-        for (int p = 0; p < pageTabs.size(); ++p) pageTabs[p]->setToggleState (p == page, juce::dontSendNotification);
+        for (int t = 0; t < pageTabs.size(); ++t) pageTabs[t]->setToggleState (TwainNode::shownPages[(size_t) t] == page, juce::dontSendNotification);
         resized();
         repaint();
     }

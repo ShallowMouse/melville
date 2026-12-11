@@ -31,10 +31,10 @@ public:
     std::atomic<bool> dim { false }, mute { false }, mono { false }, talk { false };
     /** What the meter bridge shows: follow what you're doing (Hawthorne's tracks while anything's armed
         or recording, else WHITMAN's channels), or Hawthorne, or WHITMAN. */
-    enum MeterShows { meterFollow = 0, meterHawthorne, meterWhitman, meterTime, numMeterShows };
+    enum MeterShows { meterFollow = 0, meterHawthorne, meterWhitman, meterTime, meterSidecar, numMeterShows };
     std::atomic<int> meterShows { meterFollow };
     std::atomic<bool> cueFolded { false };        // TWAIN's window: the CUE / HEADPHONES side folded away
-    static const char* meterShowsName (int m) { return m == meterHawthorne ? "HAWTHORNE" : m == meterWhitman ? "WHITMAN" : m == meterTime ? "TIME" : "FOLLOW"; }
+    static const char* meterShowsName (int m) { return m == meterHawthorne ? "HAWTHORNE" : m == meterWhitman ? "WHITMAN" : m == meterTime ? "TIME" : m == meterSidecar ? "SIDECAR" : "FOLLOW"; }
 
     /** The meter bridge's own settings (TWAIN's METER BRIDGE key): how every bridge draws. */
     struct BridgeSettings
@@ -51,8 +51,12 @@ public:
 
     /** Each meter bridge's own page designs (TWAIN's page designer), by the bridge's serial: a
         JSON list of blocks for each of its pages (HAWTHORNE, WHITMAN, TIME); "" is the built-in page. */
-    enum BridgePage { pageHawthorne = 0, pageWhitman, pageTime, numBridgePages, pageShape = numBridgePages /* (the designer's: the screen's shape, "1920x480") */ };
-    using PageSet = std::array<juce::String, numBridgePages + 1>;
+    enum BridgePage { pageHawthorne = 0, pageWhitman, pageTime, numBridgePages, pageShape = numBridgePages /* (the designer's: the screen's shape, "1920x480") */,
+                      pageSidecar, numPageSlots };
+    using PageSet = std::array<juce::String, numPageSlots>;
+    /** The pages a bridge shows, and each one's number to the bridge (its source: 2 is TIME, 3 the SIDECAR). */
+    static constexpr std::array<int, 4> shownPages { pageHawthorne, pageWhitman, pageTime, pageSidecar };
+    static int wirePage (int page) { return page == pageSidecar ? 3 : page; }
     PageSet pagesFor (const juce::String& serial) const
     {
         const juce::ScopedLock sl (pagesLock);
@@ -63,7 +67,7 @@ public:
     {
         {
             const juce::ScopedLock sl (pagesLock);
-            bridgePages[serial][(size_t) juce::jlimit (0, (int) numBridgePages, page)] = json;
+            bridgePages[serial][(size_t) juce::jlimit (0, (int) numPageSlots - 1, page)] = json;
         }
         ++pagesRev;
     }
