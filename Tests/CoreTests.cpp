@@ -106,7 +106,7 @@ int main()
         auto run = [&] (SidecarNode& sc, std::function<float (int ch, int i)> in, int blocks, std::vector<std::vector<float>>& outs)
         {
             sc.prepare (fs, blk);
-            std::vector<std::vector<float>> ins (16, std::vector<float> (blk, 0.0f));
+            std::vector<std::vector<float>> ins (sidecar::maxChannels, std::vector<float> (blk, 0.0f));
             std::vector<std::vector<float>> o (SidecarNode::numOuts, std::vector<float> (blk, 0.0f));
             outs.assign (SidecarNode::numOuts, {});
             std::vector<const float*> ip; std::vector<float*> op;
@@ -114,7 +114,7 @@ int main()
             for (auto& v : o) op.push_back (v.data());
             for (int b = 0; b < blocks; ++b)
             {
-                for (int c = 0; c < 16; ++c) for (int i = 0; i < blk; ++i) ins[(size_t) c][(size_t) i] = in (c, b * blk + i);
+                for (int c = 0; c < sidecar::maxChannels; ++c) for (int i = 0; i < blk; ++i) ins[(size_t) c][(size_t) i] = in (c, b * blk + i);
                 sc.process (ip.data(), op.data(), blk);
                 for (int k = 0; k < SidecarNode::numOuts; ++k) outs[(size_t) k].insert (outs[(size_t) k].end(), o[(size_t) k].begin(), o[(size_t) k].end());
             }
@@ -160,12 +160,6 @@ int main()
             run (sc, sine (1500.0f, -30.0f), 40, out);
             const double at = rmsDb (out[SidecarNode::mixL], 10000) - (-33.0);
             CHECK (std::abs (at - 12.0) < 1.0);
-            // channel 13 has no EQ (550A on twelve only)
-            SidecarNode s2 (1);
-            s2.model = sidecar::api1604;
-            s2.ch[12].apiMid = 10;
-            run (s2, [&] (int c, int i) { return c == 12 ? 0.0447f * (float) std::sin (juce::MathConstants<double>::twoPi * 1500.0 * i / fs) : 0.0f; }, 40, out);
-            CHECK (std::abs (rmsDb (out[SidecarNode::mixL], 10000) - (-33.0)) < 0.6);
             // routing: bus 2 and the echo to echo bus 3
             SidecarNode s3 (1);
             s3.model = sidecar::api1604;
@@ -227,9 +221,9 @@ int main()
         // saving
         {
             SidecarNode a (2), b (2);
-            a.model = sidecar::api1604; a.monoOut = true; a.ch[7].apiHigh = 9; a.ch[3].buses = 5; a.unit[1].trebleDb = -4.0f; a.busDb[2] = -3.0f;
+            a.model = sidecar::api1604; a.monoOut = true; a.ch[6].apiHigh = 9; a.ch[3].buses = 5; a.unit[1].trebleDb = -4.0f; a.busDb[2] = -3.0f;
             sidecarFromXml (b, *sidecarToXml (a));
-            CHECK (b.model.load() == sidecar::api1604 && b.monoOut.load() && b.ch[7].apiHigh.load() == 9 && b.ch[3].buses.load() == 5
+            CHECK (b.model.load() == sidecar::api1604 && b.monoOut.load() && b.ch[6].apiHigh.load() == 9 && b.ch[3].buses.load() == 5
                    && b.unit[1].trebleDb.load() == -4.0f && b.busDb[2].load() == -3.0f);
         }
     }

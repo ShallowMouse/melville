@@ -2,7 +2,7 @@
 
 // The SIDECAR's window: the model it is (Neve BCM10, API 1604, a pair of Altec 1567As, a pair of
 // Shure M67s), drawn as that unit's own faceplate with its own controls. Its jacks are on
-// MELVILLE's PATCHBAY (SIDECAR In 1-16; Mix L R, Bus 1-4, Echo 1-4, Aux 1-2).
+// MELVILLE's PATCHBAY (SIDECAR In 1-8; Mix L R, Bus 1-4, Echo 1-4, Aux 1-2).
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "MelvilleLookAndFeel.h"
@@ -480,9 +480,7 @@ private:
             }
             else if (model == sidecar::altec1567)
             {
-                const bool high = c % 5 == 4;
-                items.push_back (knob (Style::altec, {}, s.faderDb, -60.0, 10.0, 0.5, 0.0,
-                                       (high ? "Box " + juce::String (c < 5 ? "A" : "B") + ": the high-level input's mixing pot" : "Mic " + n + ": its mixing pot"),
+                items.push_back (knob (Style::altec, {}, s.faderDb, -60.0, 10.0, 0.5, 0.0, "Mic " + n + ": its mixing pot",
                                        [] (double v) { return v <= -60 ? juce::String ("off") : juce::String (v, 1) + " dB"; }));
                 items.push_back (knob (Style::altec, {}, s.gainDb, -20.0, 20.0, 1.0, 0.0, "Input " + n + ": how hard its valve stage is driven"));
             }
@@ -788,8 +786,7 @@ private:
         g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
         for (size_t c = 0; c < strips.size(); ++c)
         {
-            const bool high = c % 5 == 4;
-            g.drawText (high ? "HIGH LEVEL" : "MIC " + juce::String ((int) c + 1), strips[c].withHeight (16), juce::Justification::centred);
+            g.drawText ("MIC " + juce::String ((int) c + 1), strips[c].withHeight (16), juce::Justification::centred);
             g.setFont (juce::Font (juce::FontOptions (9.0f)));
             g.drawText ("DRIVE", stripCtl[c].items[1]->getBounds().translated (0, 28).withHeight (12).expanded (14, 0), juce::Justification::centred);
             g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));

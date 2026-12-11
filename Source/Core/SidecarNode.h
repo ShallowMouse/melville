@@ -4,13 +4,15 @@
 // ran out of inputs, or to commit a drum or keyboard balance to two tracks while tracking. It is
 // one of four real ones, each with its own channels, controls and character:
 //
-//   Neve BCM10    1969: a compact broadcast desk that became the classic studio sidecar. Ten
-//                 channels of 1066 preamp / EQ summed to a stereo bus, no direct outputs.
+//   Neve BCM10    1969: a compact broadcast desk that became the classic studio sidecar. Its 1066
+//                 preamp / EQ channels summed to a stereo bus, no direct outputs. (The real one had
+//                 ten channels; here eight.)
 //   API 1604      1970s: a 16 x 4 American desk built in small numbers and used as a sidecar:
-//                 312-style preamps, 550A EQ on twelve channels, four buses, an echo send to one of
-//                 four echo buses, two aux sends, a stereo mix.
-//   Altec 1567A   1958 tube mixer, used as a pair: each has four mic inputs and one high-level
-//                 input, a mixing pot each, master, bass and treble. Mono, or one a side.
+//                 312-style preamps, 550A EQ, four buses, an echo send to one of four echo buses,
+//                 two aux sends, a stereo mix. (Here eight channels, each with a 550A; the real one
+//                 had sixteen, twelve with 550As.)
+//   Altec 1567A   1958 tube mixer, used as a pair: each has four mic inputs (and a high-level input,
+//                 left out here), a mixing pot each, master, bass and treble. Mono, or one a side.
 //   Shure M67     1968 transistor mic mixer, a pair daisy-chained (as at Woodstock): four inputs
 //                 each with a gain pot and a low-frequency roll-off switch, and a master. Mono, or
 //                 one a side.
@@ -39,7 +41,7 @@ namespace melville
 namespace sidecar
 {
     enum Model { bcm10 = 0, api1604, altec1567, shureM67, numModels };
-    constexpr int maxChannels = 16;
+    constexpr int maxChannels = 8;            // every sidecar here is eight channels (the real ones had 4 to 16)
 
     /** The levels: as Hawthorne and WHITMAN, 0 VU = +4 dBu = -18 dBFS, so 0 dBFS = +22 dBu. */
     inline float dbuToPeak (float dbu) noexcept { return std::pow (10.0f, (dbu - 22.0f) / 20.0f); }
@@ -115,26 +117,26 @@ namespace sidecar
         static const ModelInfo models[numModels] = {
             { "Neve BCM10", "BCM10",
               "Neve Electronics  -  England  -  designed 1969, made from 1970",
-              "Rupert Neve's compact broadcast console. Ten channels of 1066 preamp and EQ summed to a stereo bus through "
-              "1272 line amplifiers and Marinair transformers, no direct outputs - so in studios it became the classic "
-              "sidecar: wheeled in beside the main desk for more inputs, or to submix the drums. Pete Townshend had one "
-              "at home with a Studer 8-track.",
+              "Rupert Neve's compact broadcast console: 1066 preamp and EQ channels summed to a stereo bus through 1272 "
+              "line amplifiers and Marinair transformers, no direct outputs - so in studios it became the classic sidecar: "
+              "wheeled in beside the main desk for more inputs, or to submix the drums. Pete Townshend had one at home with "
+              "a Studer 8-track. (The real one had ten channels; this one eight.)",
               "Class A and transformers: thick, solid lows, a smooth 10 kHz top, and a gentle even-harmonic glow when the "
               "GAIN is pushed. The 1066's mids sit lower than the 1073's.",
-              10, 1, true, false, false, true, false, false, false, true, 10,
+              8, 1, true, false, false, true, false, false, false, true, 8,
               AmpSpec { 26.5f, 0.88f, 20.0f, 0.030f, 0.045f, 30.0f, 0.03f, 4.0f, 0.0f, 0.0f },
               AmpSpec { 26.5f, 0.88f, 20.0f, 0.012f, 0.030f, 30.0f, 0.02f, 3.0f, 0.0f, 0.0f },
               -104.0f, -120.0f },
 
             { "API 1604", "API 1604",
               "Automated Processes Inc.  -  New York  -  1970s",
-              "A sixteen-input, four-bus American desk built in small numbers and loved as a sidecar. Each channel: API's "
-              "discrete preamp, the 550A equaliser on twelve of them, an echo send switched to one of four echo buses, two "
-              "aux sends, assignment to the four buses and the stereo mix. Its summing buses weren't balanced, so it's a "
-              "touch noisier than its descendants.",
+              "A four-bus American desk built in small numbers and loved as a sidecar. Each channel: API's discrete preamp, "
+              "the 550A equaliser, an echo send switched to one of four echo buses, two aux sends, assignment to the four "
+              "buses and the stereo mix. Its summing buses weren't balanced, so it's a touch noisier than its descendants. "
+              "(The real one had sixteen channels, twelve with 550As; this one eight, all with them.)",
               "Punchy and forward in the low mids; the 550A's stepped bands get narrower the harder you push, so small moves "
               "stay broad and big ones bite. The 2520 op-amps and 2503 transformers hit hard before they give.",
-              16, 1, true, true, true, false, true, false, false, true, 12,
+              8, 1, true, true, true, false, true, false, false, true, 8,
               AmpSpec { 28.0f, 0.90f, 20.0f, 0.025f, 0.060f, 35.0f, 0.05f, 6.0f, 0.0f, 0.040f },
               AmpSpec { 28.0f, 0.90f, 20.0f, 0.020f, 0.050f, 35.0f, 0.04f, 5.0f, 0.0f, 0.030f },
               -94.0f, -116.0f },
@@ -143,11 +145,11 @@ namespace sidecar
               "Altec Lansing  -  USA  -  from 1958",
               "A five-input valve mixer amplifier made for broadcast, recording and PA: four mic inputs and one high-level "
               "input, a mixing pot each, then master, bass and treble. Studios chained a pair beside the desk for extra "
-              "mics; here the two are one each side, or summed to mono.",
+              "mics; here the two boxes' eight mic inputs, one box each side or summed to mono.",
               "Valves and transformers all the way: warm, round and a little loose in the lows, thickening with second "
               "harmonic as it's pushed, with a faint hum and hiss under it. (Its amplifiers and tone ranges aren't "
               "published: estimated.)",
-              10, 2, false, false, false, false, false, true, false, false, 0,
+              8, 2, false, false, false, false, false, true, false, false, 0,
               AmpSpec { 19.0f, 0.50f, 12.0f, 0.60f, 0.25f, 40.0f, 0.40f, 18.0f, 16000.0f, 0.0f },
               AmpSpec { 24.0f, 0.55f, 18.0f, 0.40f, 0.20f, 40.0f, 0.35f, 20.0f, 17000.0f, 0.0f },
               -84.0f, -88.0f },
